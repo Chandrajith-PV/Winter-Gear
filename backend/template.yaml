@@ -77,7 +77,7 @@ Resources:
   PostConfirmationFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Handler: controllers/postConfirmation.controller.handler
+      Handler: handlers/postConfirmation.handler
       Policies:
         - DynamoDBCrudPolicy: { TableName: !Ref UsersTable }
         - Statement:
@@ -123,7 +123,7 @@ Resources:
   ListShopsFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Handler: controllers/shop.controller.list
+      Handler: handlers/shop.list
       Policies: [DynamoDBReadPolicy: { TableName: !Ref ShopTable }]
       Events:
         Api: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /shops } }
@@ -131,7 +131,7 @@ Resources:
   GetShopFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Handler: controllers/shop.controller.get
+      Handler: handlers/shop.get
       Policies: [DynamoDBReadPolicy: { TableName: !Ref ShopTable }]
       Events:
         Api: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: '/shops/{shopId}' } }
@@ -139,7 +139,7 @@ Resources:
   ListProductsFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Handler: controllers/product.controller.list
+      Handler: handlers/product.list
       Policies:
         - DynamoDBReadPolicy: { TableName: !Ref ProductsTable }
         - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
@@ -149,7 +149,7 @@ Resources:
   GetProductFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Handler: controllers/product.controller.get
+      Handler: handlers/product.get
       Policies: [DynamoDBReadPolicy: { TableName: !Ref ProductsTable }]
       Events:
         Api: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: '/products/{productId}' } }
@@ -157,7 +157,7 @@ Resources:
   MeFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Handler: controllers/me.controller.get
+      Handler: handlers/me.get
       Events:
         Api:
           Type: HttpApi
@@ -170,7 +170,7 @@ Resources:
   RegisterShopFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Handler: controllers/shopOwner.controller.register
+      Handler: handlers/shopOwner.register
       Environment:
         Variables:
           USER_POOL_ID: !Ref UserPool # set here (not in Globals) to avoid a circular dependency with the pool's trigger
@@ -189,7 +189,7 @@ Resources:
   MyShopFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Handler: controllers/shopOwner.controller.mine
+      Handler: handlers/shopOwner.mine
       Policies: [DynamoDBReadPolicy: { TableName: !Ref ShopTable }]
       Events:
         Api:
@@ -199,7 +199,7 @@ Resources:
   UpdateMyShopFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Handler: controllers/shopOwner.controller.update
+      Handler: handlers/shopOwner.update
       Policies: [DynamoDBCrudPolicy: { TableName: !Ref ShopTable }]
       Events:
         Api:
@@ -209,7 +209,7 @@ Resources:
   PresignUploadFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Handler: controllers/upload.controller.presign
+      Handler: handlers/upload.presign
       Policies:
         - Statement:
             - Effect: Allow
@@ -227,7 +227,7 @@ Resources:
   ListMyProductsFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Handler: controllers/ownerProduct.controller.listMine
+      Handler: handlers/ownerProduct.listMine
       Policies:
         - DynamoDBReadPolicy: { TableName: !Ref ProductsTable }
         - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
@@ -239,7 +239,7 @@ Resources:
   CreateProductFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Handler: controllers/ownerProduct.controller.create
+      Handler: handlers/ownerProduct.create
       Policies:
         - DynamoDBCrudPolicy: { TableName: !Ref ProductsTable }
         - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
@@ -251,7 +251,7 @@ Resources:
   UpdateProductFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Handler: controllers/ownerProduct.controller.update
+      Handler: handlers/ownerProduct.update
       Policies:
         - DynamoDBCrudPolicy: { TableName: !Ref ProductsTable }
         - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
@@ -263,7 +263,7 @@ Resources:
   DeleteProductFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Handler: controllers/ownerProduct.controller.remove
+      Handler: handlers/ownerProduct.remove
       Policies:
         - DynamoDBCrudPolicy: { TableName: !Ref ProductsTable }
         - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
@@ -275,7 +275,7 @@ Resources:
   SetStockFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Handler: controllers/inventory.controller.set
+      Handler: handlers/inventory.set
       Timeout: 20
       Policies:
         - DynamoDBReadPolicy: { TableName: !Ref ProductsTable }
@@ -289,7 +289,7 @@ Resources:
   GetStockFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Handler: controllers/inventory.controller.get
+      Handler: handlers/inventory.get
       Policies:
         - DynamoDBReadPolicy: { TableName: !Ref ProductsTable }
         - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
@@ -302,7 +302,7 @@ Resources:
   MarkDamagedFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Handler: controllers/inventory.controller.damaged
+      Handler: handlers/inventory.damaged
       Timeout: 20
       Policies:
         - DynamoDBReadPolicy: { TableName: !Ref ProductsTable }
