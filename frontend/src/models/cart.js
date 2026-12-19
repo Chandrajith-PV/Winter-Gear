@@ -1,4 +1,6 @@
 // Pure business rules for rentals. No React, no network: easy to unit test.
+import { toISODate } from '@/models/stock'
+
 const MS_DAY = 86400000
 
 /** Inclusive rental days: 12 Jan -> 14 Jan = 3 days. Returns 0 for an invalid range. */
@@ -8,7 +10,7 @@ export function rentalDays(start, end) {
   return d > 0 ? d : 0
 }
 
-export const todayISO = () => new Date().toISOString().slice(0, 10)
+export const todayISO = () => toISODate(new Date())
 
 /** Price maths in one place so cart, checkout and invoices always agree. */
 export function priceItem(item) {

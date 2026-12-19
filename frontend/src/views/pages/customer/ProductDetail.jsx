@@ -2,7 +2,11 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useState } from 'react'
 import { useProduct } from '@/controllers/product.controller'
 import { useCart } from '@/controllers/CartContext'
-import { rentalDays, todayISO } from '@/models/cart'
+import { rentalDays } from '@/models/cart'
+import { validateBookingRange, bookingItems } from '@/models/booking'
+import { useAvailability } from '@/controllers/booking.controller'
+import DateRangePicker from '@/views/components/DateRangePicker'
+import AvailabilityBadge from '@/views/components/AvailabilityBadge'
 import ProductImage from '@/views/components/ProductImage'
 import { Loader, ErrorBox } from '@/views/components/State'
 
@@ -14,9 +18,12 @@ export default function ProductDetail() {
 
   const [size, setSize] = useState('')
   const [quantity, setQuantity] = useState(1)
-  const [startDate, setStartDate] = useState(todayISO())
-  const [endDate, setEndDate] = useState(todayISO())
+  const [startDate, setStartDate] = useState(() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}` })
+  const [endDate, setEndDate] = useState(startDate)
   const [added, setAdded] = useState(false)
+  const chosenSizeForCheck = p && (size || (p.sizes.length === 1 ? p.sizes[0] : ''))
+  const requestItems = p && chosenSizeForCheck ? bookingItems({ productId: p.productId, size: chosenSizeForCheck, quantity, startDate, endDate }) : []
+  const availability = useAvailability(requestItems)
 
   if (loading) return <div className="container section"><Loader /></div>
   if (error) return <div className="container section"><ErrorBox message={error.message} /><Link to="/products">← All products</Link></div>
@@ -25,7 +32,10 @@ export default function ProductDetail() {
   const days = rentalDays(startDate, endDate)
   const rent = p.rentalPricePerDay * days * quantity
   const deposit = p.securityDeposit * quantity
-  const valid = chosenSize && days > 0 && quantity > 0
+  const dateProblem = validateBookingRange(startDate, endDate)
+  const valid = chosenSize && !dateProblem && quantity > 0 && quantity <= 10
+  const availabilityResult = availability.data?.items?.[0]
+  const canRent = valid && !availability.loading && availabilityResult?.available === true
 
   const addToCart = (goToCart) => {
     cart.add({
@@ -70,13 +80,7 @@ export default function ProductDetail() {
               <label>Quantity
                 <input type="number" min="1" max="10" value={quantity} onChange={(e) => setQuantity(Math.max(1, Number(e.target.value) || 1))} />
               </label>
-              <label>Pickup date
-                <input type="date" min={todayISO()} value={startDate}
-                  onChange={(e) => { setStartDate(e.target.value); if (e.target.value > endDate) setEndDate(e.target.value) }} />
-              </label>
-              <label>Return date
-                <input type="date" min={startDate} value={endDate} onChange={(e) => setEndDate(e.target.value)} />
-              </label>
+              <DateRangePicker value={{ startDate, endDate }} onChange={(v) => { setStartDate(v.startDate); setEndDate(v.endDate) }} />
             </div>
 
             <dl className="breakdown">
@@ -84,11 +88,11 @@ export default function ProductDetail() {
               <div><dt>Security deposit (refundable)</dt><dd>₹{deposit}</dd></div>
               <div className="total"><dt>Total payable</dt><dd>₹{rent + deposit}</dd></div>
             </dl>
-            <p className="note">Stock for your dates is confirmed at booking time.</p>
+            <AvailabilityBadge result={availabilityResult} loading={availability.loading && valid} error={availability.error} />
 
             <div className="actions">
-              <button className="btn btn-primary" disabled={!valid} onClick={() => addToCart(false)}>{added ? '✓ Added' : 'Add to cart'}</button>
-              <button className="btn btn-accent" disabled={!valid} onClick={() => addToCart(true)}>Rent now</button>
+              <button className="btn btn-primary" disabled={!canRent} onClick={() => addToCart(false)}>{added ? '✓ Added' : 'Add to cart'}</button>
+              <button className="btn btn-accent" disabled={!canRent} onClick={() => addToCart(true)}>Rent now</button>
             </div>
             {!chosenSize && <p className="note">Choose a size to continue.</p>}
           </div>

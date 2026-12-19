@@ -1,6 +1,9 @@
 import { Link, useNavigate } from 'react-router-dom'
 import { useCart } from '@/controllers/CartContext'
-import { todayISO } from '@/models/cart'
+import { bookingItems } from '@/models/booking'
+import { useAvailability } from '@/controllers/booking.controller'
+import DateRangePicker from '@/views/components/DateRangePicker'
+import AvailabilityBadge from '@/views/components/AvailabilityBadge'
 import { useAuth } from '@/controllers/AuthContext'
 import { Empty } from '@/views/components/State'
 
@@ -8,6 +11,8 @@ export default function Cart() {
   const cart = useCart()
   const { isAuthenticated } = useAuth()
   const navigate = useNavigate()
+  const availability = useAvailability(bookingItems(cart.items))
+  const availabilityBlocked = availability.loading || !availability.data || availability.data.items.some((item) => !item.available)
 
   if (cart.items.length === 0) {
     return (
@@ -43,15 +48,11 @@ export default function Cart() {
                         <input type="number" min="1" max="10" value={i.quantity}
                           onChange={(e) => cart.update(i.id, { quantity: Math.max(1, Number(e.target.value) || 1) })} />
                       </label>
-                      <label>Pickup
-                        <input type="date" min={todayISO()} value={i.startDate}
-                          onChange={(e) => cart.update(i.id, { startDate: e.target.value, endDate: e.target.value > i.endDate ? e.target.value : i.endDate })} />
-                      </label>
-                      <label>Return
-                        <input type="date" min={i.startDate} value={i.endDate} onChange={(e) => cart.update(i.id, { endDate: e.target.value })} />
-                      </label>
+                      <DateRangePicker value={{ startDate: i.startDate, endDate: i.endDate }}
+                        onChange={(value) => cart.update(i.id, value)} />
                     </div>
-                    {i.days === 0 && <span className="error-text">Return date must be on or after pickup.</span>}
+                    <AvailabilityBadge result={availability.data?.items?.[cart.items.findIndex((item) => item.id === i.id)]}
+                      loading={availability.loading} error={availability.error} />
                   </div>
                   <div className="cart-item-side">
                     <strong>₹{i.total}</strong>
@@ -76,7 +77,7 @@ export default function Cart() {
             <div className="total"><dt>Total payable</dt><dd>₹{cart.totalAmount}</dd></div>
           </dl>
           <p className="note">{cart.byShop.length} shop{cart.byShop.length === 1 ? '' : 's'} → {cart.byShop.length} separate booking{cart.byShop.length === 1 ? '' : 's'} under one order.</p>
-          <button className="btn btn-accent btn-block" disabled={cart.hasInvalidDates} onClick={checkout}>
+          <button className="btn btn-accent btn-block" disabled={cart.hasInvalidDates || availabilityBlocked || Boolean(availability.error)} onClick={checkout}>
             {isAuthenticated ? 'Proceed to checkout' : 'Log in to checkout'}
           </button>
           <button className="link-btn center" onClick={cart.clear}>Clear cart</button>
