@@ -127,7 +127,7 @@ Resources:
           Action: cognito-idp:AdminAddUserToGroup
           Resource:
             Fn::Sub: arn:aws:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/*
-      CodeUri: s3://wintergear-deploy-415600258283/0de1d5c9d7c1f8bf065c44d7f991aacf
+      CodeUri: s3://wintergear-deploy-415600258283/e91486e90bd91b5509463b9fb24d844a
     Metadata:
       SamResourceId: PostConfirmationFunction
   PostConfirmationPermission:
@@ -170,6 +170,31 @@ Resources:
               - Ref: UserPoolClient
     Metadata:
       SamResourceId: HttpApi
+  CheckAvailabilityFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/availability.check
+      Policies:
+      - DynamoDBReadPolicy:
+          TableName:
+            Ref: ProductsTable
+      - DynamoDBReadPolicy:
+          TableName:
+            Ref: ShopTable
+      - DynamoDBReadPolicy:
+          TableName:
+            Ref: InventoryTable
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId:
+              Ref: HttpApi
+            Method: POST
+            Path: /availability/check
+      CodeUri: s3://wintergear-deploy-415600258283/e91486e90bd91b5509463b9fb24d844a
+    Metadata:
+      SamResourceId: CheckAvailabilityFunction
   ListShopsFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -186,7 +211,7 @@ Resources:
               Ref: HttpApi
             Method: GET
             Path: /shops
-      CodeUri: s3://wintergear-deploy-415600258283/0de1d5c9d7c1f8bf065c44d7f991aacf
+      CodeUri: s3://wintergear-deploy-415600258283/e91486e90bd91b5509463b9fb24d844a
     Metadata:
       SamResourceId: ListShopsFunction
   GetShopFunction:
@@ -205,7 +230,7 @@ Resources:
               Ref: HttpApi
             Method: GET
             Path: /shops/{shopId}
-      CodeUri: s3://wintergear-deploy-415600258283/0de1d5c9d7c1f8bf065c44d7f991aacf
+      CodeUri: s3://wintergear-deploy-415600258283/e91486e90bd91b5509463b9fb24d844a
     Metadata:
       SamResourceId: GetShopFunction
   ListProductsFunction:
@@ -227,7 +252,7 @@ Resources:
               Ref: HttpApi
             Method: GET
             Path: /products
-      CodeUri: s3://wintergear-deploy-415600258283/0de1d5c9d7c1f8bf065c44d7f991aacf
+      CodeUri: s3://wintergear-deploy-415600258283/e91486e90bd91b5509463b9fb24d844a
     Metadata:
       SamResourceId: ListProductsFunction
   GetProductFunction:
@@ -246,7 +271,7 @@ Resources:
               Ref: HttpApi
             Method: GET
             Path: /products/{productId}
-      CodeUri: s3://wintergear-deploy-415600258283/0de1d5c9d7c1f8bf065c44d7f991aacf
+      CodeUri: s3://wintergear-deploy-415600258283/e91486e90bd91b5509463b9fb24d844a
     Metadata:
       SamResourceId: GetProductFunction
   MeFunction:
@@ -263,7 +288,7 @@ Resources:
             Path: /me
             Auth:
               Authorizer: CognitoJwt
-      CodeUri: s3://wintergear-deploy-415600258283/0de1d5c9d7c1f8bf065c44d7f991aacf
+      CodeUri: s3://wintergear-deploy-415600258283/e91486e90bd91b5509463b9fb24d844a
     Metadata:
       SamResourceId: MeFunction
   RegisterShopFunction:
@@ -295,7 +320,7 @@ Resources:
             Path: /shops
             Auth:
               Authorizer: CognitoJwt
-      CodeUri: s3://wintergear-deploy-415600258283/0de1d5c9d7c1f8bf065c44d7f991aacf
+      CodeUri: s3://wintergear-deploy-415600258283/e91486e90bd91b5509463b9fb24d844a
     Metadata:
       SamResourceId: RegisterShopFunction
   MyShopFunction:
@@ -316,7 +341,7 @@ Resources:
             Path: /shops/mine
             Auth:
               Authorizer: CognitoJwt
-      CodeUri: s3://wintergear-deploy-415600258283/0de1d5c9d7c1f8bf065c44d7f991aacf
+      CodeUri: s3://wintergear-deploy-415600258283/e91486e90bd91b5509463b9fb24d844a
     Metadata:
       SamResourceId: MyShopFunction
   UpdateMyShopFunction:
@@ -337,7 +362,7 @@ Resources:
             Path: /shops/mine
             Auth:
               Authorizer: CognitoJwt
-      CodeUri: s3://wintergear-deploy-415600258283/0de1d5c9d7c1f8bf065c44d7f991aacf
+      CodeUri: s3://wintergear-deploy-415600258283/e91486e90bd91b5509463b9fb24d844a
     Metadata:
       SamResourceId: UpdateMyShopFunction
   PresignUploadFunction:
@@ -360,7 +385,7 @@ Resources:
             Path: /uploads/presign
             Auth:
               Authorizer: CognitoJwt
-      CodeUri: s3://wintergear-deploy-415600258283/0de1d5c9d7c1f8bf065c44d7f991aacf
+      CodeUri: s3://wintergear-deploy-415600258283/e91486e90bd91b5509463b9fb24d844a
     Metadata:
       SamResourceId: PresignUploadFunction
   ListMyProductsFunction:
@@ -384,7 +409,7 @@ Resources:
             Path: /shops/mine/products
             Auth:
               Authorizer: CognitoJwt
-      CodeUri: s3://wintergear-deploy-415600258283/0de1d5c9d7c1f8bf065c44d7f991aacf
+      CodeUri: s3://wintergear-deploy-415600258283/e91486e90bd91b5509463b9fb24d844a
     Metadata:
       SamResourceId: ListMyProductsFunction
   CreateProductFunction:
@@ -408,7 +433,7 @@ Resources:
             Path: /products
             Auth:
               Authorizer: CognitoJwt
-      CodeUri: s3://wintergear-deploy-415600258283/0de1d5c9d7c1f8bf065c44d7f991aacf
+      CodeUri: s3://wintergear-deploy-415600258283/e91486e90bd91b5509463b9fb24d844a
     Metadata:
       SamResourceId: CreateProductFunction
   UpdateProductFunction:
@@ -432,7 +457,7 @@ Resources:
             Path: /products/{productId}
             Auth:
               Authorizer: CognitoJwt
-      CodeUri: s3://wintergear-deploy-415600258283/0de1d5c9d7c1f8bf065c44d7f991aacf
+      CodeUri: s3://wintergear-deploy-415600258283/e91486e90bd91b5509463b9fb24d844a
     Metadata:
       SamResourceId: UpdateProductFunction
   DeleteProductFunction:
@@ -456,7 +481,7 @@ Resources:
             Path: /products/{productId}
             Auth:
               Authorizer: CognitoJwt
-      CodeUri: s3://wintergear-deploy-415600258283/0de1d5c9d7c1f8bf065c44d7f991aacf
+      CodeUri: s3://wintergear-deploy-415600258283/e91486e90bd91b5509463b9fb24d844a
     Metadata:
       SamResourceId: DeleteProductFunction
   SetStockFunction:
@@ -484,7 +509,7 @@ Resources:
             Path: /stock
             Auth:
               Authorizer: CognitoJwt
-      CodeUri: s3://wintergear-deploy-415600258283/0de1d5c9d7c1f8bf065c44d7f991aacf
+      CodeUri: s3://wintergear-deploy-415600258283/e91486e90bd91b5509463b9fb24d844a
     Metadata:
       SamResourceId: SetStockFunction
   GetStockFunction:
@@ -511,7 +536,7 @@ Resources:
             Path: /stock
             Auth:
               Authorizer: CognitoJwt
-      CodeUri: s3://wintergear-deploy-415600258283/0de1d5c9d7c1f8bf065c44d7f991aacf
+      CodeUri: s3://wintergear-deploy-415600258283/e91486e90bd91b5509463b9fb24d844a
     Metadata:
       SamResourceId: GetStockFunction
   MarkDamagedFunction:
@@ -539,7 +564,7 @@ Resources:
             Path: /stock/damaged
             Auth:
               Authorizer: CognitoJwt
-      CodeUri: s3://wintergear-deploy-415600258283/0de1d5c9d7c1f8bf065c44d7f991aacf
+      CodeUri: s3://wintergear-deploy-415600258283/e91486e90bd91b5509463b9fb24d844a
     Metadata:
       SamResourceId: MarkDamagedFunction
   UploadsBucket:
