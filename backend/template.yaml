@@ -1,0 +1,324 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: WinterGear - serverless rental marketplace backend (Cognito, API Gateway, Lambda, DynamoDB)
+
+Parameters:
+  Stage:
+    Type: String
+    Default: dev
+    AllowedPattern: '^[a-z0-9-]{2,15}$'
+    Description: Environment name, e.g. dev, prod, or dev-asha so each teammate can deploy a private copy.
+  FrontendOrigin:
+    Type: String
+    Default: http://localhost:5173
+    Description: Deployed frontend URL (Amplify) allowed by CORS. Leave default until Amplify is set up.
+
+Globals:
+  Function:
+    Runtime: nodejs24.x
+    Timeout: 10
+    MemorySize: 256
+    CodeUri: src/
+    Environment:
+      Variables:
+        TABLE_USERS: !Ref UsersTable
+        TABLE_SHOP: !Ref ShopTable
+        TABLE_PRODUCTS: !Ref ProductsTable
+        TABLE_INVENTORY: !Ref InventoryTable
+        TABLE_ORDERS: !Ref OrdersTable
+        TABLE_SHOP_BOOKINGS: !Ref ShopBookingsTable
+        TABLE_PAYMENTS: !Ref PaymentsTable
+        TABLE_REVIEWS: !Ref ReviewsTable
+
+Resources:
+  # ------------------------------------------------------------------
+  # Authentication (Amazon Cognito)
+  # ------------------------------------------------------------------
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub wintergear-${Stage}-users
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      Schema:
+        - { Name: email, Required: true, Mutable: true }
+        - { Name: name, Required: true, Mutable: true }
+        - { Name: phone_number, Required: false, Mutable: true }
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireLowercase: true
+          RequireUppercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+      LambdaConfig:
+        PostConfirmation: !GetAtt PostConfirmationFunction.Arn
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: wintergear-web
+      GenerateSecret: false
+      ExplicitAuthFlows: [ALLOW_USER_SRP_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+      PreventUserExistenceErrors: ENABLED
+
+  CustomerGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties: { UserPoolId: !Ref UserPool, GroupName: CUSTOMER, Description: Tourists renting gear }
+  ShopOwnerGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties: { UserPoolId: !Ref UserPool, GroupName: SHOP_OWNER, Description: Rental shop owners }
+  AdminGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties: { UserPoolId: !Ref UserPool, GroupName: ADMIN, Description: Platform administrators }
+
+  PostConfirmationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/postConfirmation.controller.handler
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref UsersTable }
+        - Statement:
+            - Effect: Allow
+              Action: cognito-idp:AdminAddUserToGroup
+              Resource: !Sub arn:aws:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/*
+
+  # Wildcard source ARN avoids a circular dependency between the pool and the function
+  PostConfirmationPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref PostConfirmationFunction
+      Principal: cognito-idp.amazonaws.com
+      SourceArn: !Sub arn:aws:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/*
+
+  # ------------------------------------------------------------------
+  # API (API Gateway HTTP API)
+  # ------------------------------------------------------------------
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: !Ref Stage
+      CorsConfiguration:
+        AllowOrigins: [http://localhost:5173, !Ref FrontendOrigin]
+        AllowHeaders: [Content-Type, Authorization]
+        AllowMethods: [GET, POST, PUT, PATCH, DELETE, OPTIONS]
+      Auth:
+        Authorizers:
+          CognitoJwt:
+            IdentitySource: $request.header.Authorization
+            JwtConfiguration:
+              issuer: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
+              audience: [!Ref UserPoolClient]
+        # No DefaultAuthorizer: public routes stay open, protected routes add
+        #   Auth: { Authorizer: CognitoJwt }   to their event (see MeFunction).
+
+  # ------------------------------------------------------------------
+  # Lambda functions: customer browsing. Add new functions below.
+  # ------------------------------------------------------------------
+  ListShopsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/shop.controller.list
+      Policies: [DynamoDBReadPolicy: { TableName: !Ref ShopTable }]
+      Events:
+        Api: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /shops } }
+
+  GetShopFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/shop.controller.get
+      Policies: [DynamoDBReadPolicy: { TableName: !Ref ShopTable }]
+      Events:
+        Api: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: '/shops/{shopId}' } }
+
+  ListProductsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/product.controller.list
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref ProductsTable }
+        - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
+      Events:
+        Api: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /products } }
+
+  GetProductFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/product.controller.get
+      Policies: [DynamoDBReadPolicy: { TableName: !Ref ProductsTable }]
+      Events:
+        Api: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: '/products/{productId}' } }
+
+  MeFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/me.controller.get
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Method: GET
+            Path: /me
+            Auth: { Authorizer: CognitoJwt }
+
+  # ------------------------------------------------------------------
+  # DynamoDB tables (proposal section 7). On-demand billing = no idle cost.
+  # ------------------------------------------------------------------
+  UsersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub wintergear-${Stage}-Users
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: userId, AttributeType: S }
+        - { AttributeName: email, AttributeType: S }
+      KeySchema: [{ AttributeName: userId, KeyType: HASH }]
+      GlobalSecondaryIndexes:
+        - IndexName: EmailIndex
+          KeySchema: [{ AttributeName: email, KeyType: HASH }]
+          Projection: { ProjectionType: ALL }
+
+  ShopTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub wintergear-${Stage}-Shop
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: shopId, AttributeType: S }
+        - { AttributeName: ownerId, AttributeType: S }
+      KeySchema: [{ AttributeName: shopId, KeyType: HASH }]
+      GlobalSecondaryIndexes:
+        - IndexName: OwnerIndex
+          KeySchema:
+            - { AttributeName: ownerId, KeyType: HASH }
+            - { AttributeName: shopId, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+
+  ProductsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub wintergear-${Stage}-Products
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: productId, AttributeType: S }
+        - { AttributeName: shopId, AttributeType: S }
+        - { AttributeName: category, AttributeType: S }
+      KeySchema: [{ AttributeName: productId, KeyType: HASH }]
+      GlobalSecondaryIndexes:
+        - IndexName: ShopProductsIndex
+          KeySchema:
+            - { AttributeName: shopId, KeyType: HASH }
+            - { AttributeName: productId, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+        - IndexName: CategoryIndex
+          KeySchema:
+            - { AttributeName: category, KeyType: HASH }
+            - { AttributeName: productId, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+
+  InventoryTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub wintergear-${Stage}-Inventory
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: stockKey, AttributeType: S }
+        - { AttributeName: rentalDate, AttributeType: S }
+      KeySchema:
+        - { AttributeName: stockKey, KeyType: HASH }
+        - { AttributeName: rentalDate, KeyType: RANGE }
+
+  OrdersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub wintergear-${Stage}-Orders
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: orderId, AttributeType: S }
+        - { AttributeName: customerId, AttributeType: S }
+        - { AttributeName: createdAt, AttributeType: S }
+      KeySchema: [{ AttributeName: orderId, KeyType: HASH }]
+      GlobalSecondaryIndexes:
+        - IndexName: CustomerOrdersIndex
+          KeySchema:
+            - { AttributeName: customerId, KeyType: HASH }
+            - { AttributeName: createdAt, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+
+  ShopBookingsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub wintergear-${Stage}-ShopBookings
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: shopId, AttributeType: S }
+        - { AttributeName: bookingKey, AttributeType: S }
+        - { AttributeName: orderId, AttributeType: S }
+        - { AttributeName: shopBookingId, AttributeType: S }
+        - { AttributeName: customerId, AttributeType: S }
+        - { AttributeName: createdAtShopBookingId, AttributeType: S }
+      KeySchema:
+        - { AttributeName: shopId, KeyType: HASH }
+        - { AttributeName: bookingKey, KeyType: RANGE }
+      GlobalSecondaryIndexes:
+        - IndexName: OrderBookingsIndex
+          KeySchema:
+            - { AttributeName: orderId, KeyType: HASH }
+            - { AttributeName: shopBookingId, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+        - IndexName: CustomerBookingsIndex
+          # sort key value format: "<createdAt>#<shopBookingId>"
+          KeySchema:
+            - { AttributeName: customerId, KeyType: HASH }
+            - { AttributeName: createdAtShopBookingId, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+
+  PaymentsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub wintergear-${Stage}-Payments
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: paymentId, AttributeType: S }
+        - { AttributeName: orderId, AttributeType: S }
+      KeySchema: [{ AttributeName: paymentId, KeyType: HASH }]
+      GlobalSecondaryIndexes:
+        - IndexName: OrderPaymentsIndex
+          KeySchema:
+            - { AttributeName: orderId, KeyType: HASH }
+            - { AttributeName: paymentId, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+
+  ReviewsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub wintergear-${Stage}-Reviews
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: reviewId, AttributeType: S }
+        - { AttributeName: shopId, AttributeType: S }
+        - { AttributeName: productId, AttributeType: S }
+      KeySchema: [{ AttributeName: reviewId, KeyType: HASH }]
+      GlobalSecondaryIndexes:
+        - IndexName: ShopReviewsIndex
+          KeySchema: [{ AttributeName: shopId, KeyType: HASH }]
+          Projection: { ProjectionType: ALL }
+        - IndexName: ProductReviewsIndex
+          KeySchema: [{ AttributeName: productId, KeyType: HASH }]
+          Projection: { ProjectionType: ALL }
+
+Outputs:
+  ApiUrl:
+    Description: Put this in frontend/.env.local as VITE_API_URL
+    Value: !Sub https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/${Stage}
+  UserPoolId:
+    Description: VITE_COGNITO_USER_POOL_ID
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Description: VITE_COGNITO_CLIENT_ID
+    Value: !Ref UserPoolClient
+  Region:
+    Value: !Ref AWS::Region

@@ -1,0 +1,51 @@
+# Dependencies
+node_modules/
+.pnp.*
+.yarn/
+
+# Build output
+dist/
+build/
+.vite/
+.aws-sam/
+coverage/
+*.tsbuildinfo
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+samconfig.toml
+*.pem
+*.key
+*.p12
+.aws/
+credentials
+secrets.json
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editors
+.vscode/
+.idea/
+*.swp
+*.suo
+
+# AI tooling local files
+.claude/
+CLAUDE.local.md
+
+# Archives and temp
+*.zip
+*.tgz
+tmp/
+.cache/

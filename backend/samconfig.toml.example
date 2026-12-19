@@ -1,0 +1,11 @@
+# Copy to samconfig.toml (git-ignored) or just run `sam deploy --guided`.
+version = 0.1
+[default.global.parameters]
+stack_name = "wintergear-dev"
+
+[default.deploy.parameters]
+region = "ap-south-1"
+resolve_s3 = true
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = true
+parameter_overrides = "Stage=dev"
