@@ -1,0 +1,1591 @@
+diff --git a/backend/src/controllers/inventory.controller.js b/backend/src/controllers/inventory.controller.js
+new file mode 100644
+index 0000000..ad9a1e0
+--- /dev/null
++++ b/backend/src/controllers/inventory.controller.js
+@@ -0,0 +1,13 @@
++const { wrap } = require('../middleware/wrap')
++const { requireRole } = require('../middleware/auth')
++const { ok } = require('../utils/response')
++const { parseBody } = require('../utils/request')
++const service = require('../services/inventory.service')
++
++// All routes: shop owners only, and only for products of their own shop.
++// PUT /stock: set the total quantity for every date in a range
++exports.set = wrap(async (event) => ok(await service.setStock(requireRole(event, 'SHOP_OWNER'), parseBody(event))))
++// GET /stock?productId=&size=&from=&to=
++exports.get = wrap(async (event) => ok(await service.getStock(requireRole(event, 'SHOP_OWNER'), event.queryStringParameters || {})))
++// POST /stock/damaged: take N units out of stock for a date range
++exports.damaged = wrap(async (event) => ok(await service.markDamaged(requireRole(event, 'SHOP_OWNER'), parseBody(event))))
+diff --git a/backend/src/controllers/ownerProduct.controller.js b/backend/src/controllers/ownerProduct.controller.js
+new file mode 100644
+index 0000000..2764677
+--- /dev/null
++++ b/backend/src/controllers/ownerProduct.controller.js
+@@ -0,0 +1,15 @@
++const { wrap } = require('../middleware/wrap')
++const { requireRole } = require('../middleware/auth')
++const { ok, created } = require('../utils/response')
++const { parseBody } = require('../utils/request')
++const service = require('../services/ownerProduct.service')
++
++// All routes: shop owners only. The shop always comes from the caller's own login, never from the request.
++// GET /shops/mine/products: every product of my shop, including inactive ones
++exports.listMine = wrap(async (event) => ok({ items: await service.listMine(requireRole(event, 'SHOP_OWNER')) }))
++// POST /products
++exports.create = wrap(async (event) => created(await service.createProduct(requireRole(event, 'SHOP_OWNER'), parseBody(event))))
++// PUT /products/{productId}
++exports.update = wrap(async (event) => ok(await service.updateProduct(requireRole(event, 'SHOP_OWNER'), event.pathParameters.productId, parseBody(event))))
++// DELETE /products/{productId}: soft delete (status INACTIVE)
++exports.remove = wrap(async (event) => ok(await service.deactivateProduct(requireRole(event, 'SHOP_OWNER'), event.pathParameters.productId)))
+diff --git a/backend/src/models/inventory.model.js b/backend/src/models/inventory.model.js
+new file mode 100644
+index 0000000..ed5a8e3
+--- /dev/null
++++ b/backend/src/models/inventory.model.js
+@@ -0,0 +1,35 @@
++const { BatchWriteCommand } = require('@aws-sdk/lib-dynamodb')
++const T = require('../config/tables')
++const { doc, queryAll } = require('../utils/db')
++
++const CHUNK = 25 // DynamoDB BatchWriteItem limit
++const MAX_RETRIES = 5
++const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
++
++module.exports = {
++  CHUNK,
++
++  /** Every date record of one stock key between two dates (inclusive), oldest first. */
++  findRange: (stockKey, from, to) =>
++    queryAll({
++      TableName: T.INVENTORY,
++      KeyConditionExpression: 'stockKey = :k AND rentalDate BETWEEN :f AND :t',
++      ExpressionAttributeValues: { ':k': stockKey, ':f': from, ':t': to },
++    }),
++
++  /** Writes (creates or replaces) date records in chunks of 25, retrying anything DynamoDB did not process. */
++  async putMany(items) {
++    for (let i = 0; i < items.length; i += CHUNK) {
++      let requests = items.slice(i, i + CHUNK).map((Item) => ({ PutRequest: { Item } }))
++      let attempt = 0
++      while (requests.length) {
++        const res = await doc.send(new BatchWriteCommand({ RequestItems: { [T.INVENTORY]: requests } }))
++        requests = res.UnprocessedItems?.[T.INVENTORY] || []
++        if (requests.length) {
++          if (++attempt > MAX_RETRIES) throw new Error('Could not write all stock records')
++          await sleep(50 * 2 ** attempt)
++        }
++      }
++    }
++  },
++}
+diff --git a/backend/src/models/ownerProduct.model.js b/backend/src/models/ownerProduct.model.js
+new file mode 100644
+index 0000000..e7b3e9c
+--- /dev/null
++++ b/backend/src/models/ownerProduct.model.js
+@@ -0,0 +1,17 @@
++const T = require('../config/tables')
++const { queryAll, getItem, putItem, updateItem } = require('../utils/db')
++
++// Product writes for shop owners. Data access only: ownership and validation live in the service.
++module.exports = {
++  // All products of a shop (any status), using the ShopProductsIndex GSI.
++  findByShop: (shopId) =>
++    queryAll({
++      TableName: T.PRODUCTS,
++      IndexName: 'ShopProductsIndex',
++      KeyConditionExpression: 'shopId = :s',
++      ExpressionAttributeValues: { ':s': shopId },
++    }),
++  findById: (productId) => getItem(T.PRODUCTS, { productId }),
++  create: (product) => putItem(T.PRODUCTS, product, { ConditionExpression: 'attribute_not_exists(productId)' }),
++  update: (productId, fields) => updateItem(T.PRODUCTS, { productId }, fields),
++}
+diff --git a/backend/src/services/inventory.service.js b/backend/src/services/inventory.service.js
+new file mode 100644
+index 0000000..dba09d4
+--- /dev/null
++++ b/backend/src/services/inventory.service.js
+@@ -0,0 +1,104 @@
++const { myProduct } = require('./ownerProduct.service')
++const inventoryModel = require('../models/inventory.model')
++const { badRequest, conflict } = require('../utils/errors')
++
++const MAX_DAYS = 366
++const MAX_QUANTITY = 10000
++const DAY_MS = 24 * 60 * 60 * 1000
++
++/** Partition key of the Inventory table: one stock line per shop, product and size. */
++const stockKeyFor = (shopId, productId, size) => `SHOP#${shopId}#PRODUCT#${productId}#SIZE#${size}`
++
++/** Strict "YYYY-MM-DD" (a real calendar date) -> UTC midnight in ms. */
++function parseDate(value, label) {
++  const ok = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
++  const ms = ok ? Date.parse(`${value}T00:00:00Z`) : NaN
++  if (!Number.isFinite(ms) || new Date(ms).toISOString().slice(0, 10) !== value) throw badRequest(`${label} must be a real date like 2026-12-31`)
++  return ms
++}
++
++/** Every date from `from` to `to` inclusive, as "YYYY-MM-DD" strings. At most 366 days. */
++function dateRange(from, to) {
++  const start = parseDate(from, 'Start date')
++  const end = parseDate(to, 'End date')
++  if (end < start) throw badRequest('End date must be on or after the start date')
++  const days = (end - start) / DAY_MS + 1
++  if (days > MAX_DAYS) throw badRequest(`Choose at most ${MAX_DAYS} days at a time`)
++  return Array.from({ length: days }, (_, i) => new Date(start + i * DAY_MS).toISOString().slice(0, 10))
++}
++
++function cleanQuantity(value, { min, label }) {
++  if (!Number.isInteger(value) || value < min || value > MAX_QUANTITY) throw badRequest(`${label} must be a whole number from ${min} to ${MAX_QUANTITY}`)
++  return value
++}
++
++/** Checks the product is the caller's and the size is one it offers. Returns what the stock functions need. */
++async function resolveLine(user, { productId, size } = {}) {
++  const { shop, product } = await myProduct(user, productId)
++  if (typeof size !== 'string' || !(product.sizes || []).includes(size)) throw badRequest('Choose one of the sizes this product offers')
++  return { shop, product, size, stockKey: stockKeyFor(shop.shopId, product.productId, size) }
++}
++
++const byDate = (records) => new Map(records.map((r) => [r.rentalDate, r]))
++const held = (r) => (r?.reservedQuantity ?? 0) + (r?.rentedQuantity ?? 0)
++
++/** Sets the total stock for every date in a range. Reserved and rented counts are kept, available is recomputed. */
++exports.setStock = async (user, input = {}) => {
++  const { stockKey, product, size } = await resolveLine(user, input)
++  const total = cleanQuantity(input.quantity, { min: 0, label: 'Quantity' })
++  const dates = dateRange(input.from, input.to)
++  const existing = byDate(await inventoryModel.findRange(stockKey, dates[0], dates[dates.length - 1]))
++
++  const tooLow = dates.find((d) => total < held(existing.get(d)))
++  if (tooLow) {
++    const r = existing.get(tooLow)
++    throw conflict(`On ${tooLow} ${r.reservedQuantity ?? 0} are reserved and ${r.rentedQuantity ?? 0} are rented, so the total cannot be less than ${held(r)}. Nothing was changed.`)
++  }
++
++  const now = new Date().toISOString()
++  const items = dates.map((rentalDate) => {
++    const old = existing.get(rentalDate)
++    const reservedQuantity = old?.reservedQuantity ?? 0
++    const rentedQuantity = old?.rentedQuantity ?? 0
++    return { ...old, stockKey, rentalDate, totalQuantity: total, reservedQuantity, rentedQuantity, availableQuantity: total - reservedQuantity - rentedQuantity, updatedAt: now }
++  })
++  await inventoryModel.putMany(items)
++  return { stockKey, productId: product.productId, size, from: dates[0], to: dates[dates.length - 1], days: dates.length, totalQuantity: total }
++}
++
++/** Stock records of one product size between two dates. Dates with no record are simply absent. */
++exports.getStock = async (user, query = {}) => {
++  const { stockKey, product, size } = await resolveLine(user, query)
++  const dates = dateRange(query.from, query.to)
++  const items = await inventoryModel.findRange(stockKey, dates[0], dates[dates.length - 1])
++  return { stockKey, productId: product.productId, size, from: dates[0], to: dates[dates.length - 1], items }
++}
++
++/** Takes N units out of stock (damaged or unavailable) for a date range, never below reserved + rented. */
++exports.markDamaged = async (user, input = {}) => {
++  const { stockKey, product, size } = await resolveLine(user, input)
++  const n = cleanQuantity(input.quantity, { min: 1, label: 'Quantity' })
++  const dates = dateRange(input.from, input.to)
++  const existing = byDate(await inventoryModel.findRange(stockKey, dates[0], dates[dates.length - 1]))
++
++  const missing = dates.filter((d) => !existing.has(d))
++  if (missing.length) throw badRequest(`Stock has not been set for ${missing.length} date(s) in this range, starting ${missing[0]}. Set the stock first.`)
++  const tooLow = dates.find((d) => existing.get(d).totalQuantity - n < held(existing.get(d)))
++  if (tooLow) {
++    const r = existing.get(tooLow)
++    throw conflict(`On ${tooLow} only ${r.totalQuantity - held(r)} are free (the rest are reserved or rented), so ${n} cannot be marked damaged. Nothing was changed.`)
++  }
++
++  const now = new Date().toISOString()
++  const items = dates.map((d) => {
++    const old = existing.get(d)
++    const totalQuantity = old.totalQuantity - n
++    return { ...old, totalQuantity, availableQuantity: totalQuantity - held(old), updatedAt: now }
++  })
++  await inventoryModel.putMany(items)
++  return { stockKey, productId: product.productId, size, from: dates[0], to: dates[dates.length - 1], days: dates.length, removed: n }
++}
++
++exports.stockKeyFor = stockKeyFor
++exports.dateRange = dateRange
++exports.MAX_DAYS = MAX_DAYS
+diff --git a/backend/src/services/ownerProduct.service.js b/backend/src/services/ownerProduct.service.js
+new file mode 100644
+index 0000000..73bc618
+--- /dev/null
++++ b/backend/src/services/ownerProduct.service.js
+@@ -0,0 +1,100 @@
++const crypto = require('crypto')
++const shopModel = require('../models/shop.model')
++const productModel = require('../models/ownerProduct.model')
++const s3Model = require('../models/s3.model')
++const { badRequest, notFound } = require('../utils/errors')
++
++const CATEGORIES = ['Boots', 'Gloves', 'Jackets', 'Goggles', 'Thermals']
++const STATUSES = ['ACTIVE', 'INACTIVE']
++const MAX_IMAGES = 4
++const MAX_SIZES = 10
++const MAX_SIZE_LENGTH = 20
++
++/** Validates and cleans product input. Throws 400 with a readable message. `status` is optional. */
++function cleanProductInput(input = {}) {
++  const name = String(input.name ?? '').trim()
++  const category = String(input.category ?? '').trim()
++  const description = String(input.description ?? '').trim()
++  const images = input.images ?? []
++  const sizes = input.sizes
++  const { rentalPricePerDay, securityDeposit } = input
++
++  if (name.length < 2 || name.length > 80) throw badRequest('Product name must be 2 to 80 characters')
++  if (!CATEGORIES.includes(category)) throw badRequest(`Category must be one of: ${CATEGORIES.join(', ')}`)
++  if (description.length > 500) throw badRequest('Description must be at most 500 characters')
++
++  if (!Array.isArray(sizes) || sizes.length < 1 || sizes.length > MAX_SIZES) throw badRequest(`Add 1 to ${MAX_SIZES} sizes`)
++  const cleanSizes = sizes.map((s) => (typeof s === 'string' ? s.trim() : ''))
++  if (cleanSizes.some((s) => !s || s.length > MAX_SIZE_LENGTH)) throw badRequest(`Each size must be 1 to ${MAX_SIZE_LENGTH} characters`)
++  if (new Set(cleanSizes).size !== cleanSizes.length) throw badRequest('Sizes must be different from each other')
++
++  if (typeof rentalPricePerDay !== 'number' || !Number.isFinite(rentalPricePerDay) || rentalPricePerDay <= 0) throw badRequest('Rental price per day must be a number greater than 0')
++  if (typeof securityDeposit !== 'number' || !Number.isFinite(securityDeposit) || securityDeposit < 0) throw badRequest('Security deposit must be a number, 0 or more')
++
++  if (!Array.isArray(images) || images.length > MAX_IMAGES) throw badRequest(`You can add up to ${MAX_IMAGES} images`)
++  // Only accept images that were uploaded to our own bucket
++  const prefix = s3Model.publicUrlPrefix()
++  for (const url of images) {
++    if (typeof url !== 'string' || !url.startsWith(prefix || 'https://')) throw badRequest('Invalid image URL')
++  }
++
++  const clean = { name, category, description, images, sizes: cleanSizes, rentalPricePerDay, securityDeposit }
++  if (input.status !== undefined) {
++    if (!STATUSES.includes(input.status)) throw badRequest('Status must be ACTIVE or INACTIVE')
++    clean.status = input.status
++  }
++  return clean
++}
++
++/** The caller's own shop. shopId is never read from the request. */
++async function myShop(user) {
++  const shop = await shopModel.findByOwner(user.userId)
++  if (!shop) throw notFound('You have not registered a shop yet')
++  return shop
++}
++
++/** A product that belongs to the caller's shop. Someone else's product looks exactly like a missing one. */
++async function myProduct(user, productId) {
++  const shop = await myShop(user)
++  const product = typeof productId === 'string' ? await productModel.findById(productId) : null
++  if (!product || product.shopId !== shop.shopId) throw notFound('Product not found')
++  return { shop, product }
++}
++
++exports.listMine = async (user) => {
++  const shop = await myShop(user)
++  const items = await productModel.findByShop(shop.shopId)
++  return items.sort((a, b) => String(a.name).localeCompare(String(b.name)) || a.productId.localeCompare(b.productId))
++}
++
++exports.createProduct = async (user, input) => {
++  const clean = cleanProductInput(input)
++  const shop = await myShop(user) // pending shops may add products too
++  const product = {
++    productId: `P${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
++    shopId: shop.shopId,
++    ...clean,
++    status: clean.status || 'ACTIVE',
++  }
++  await productModel.create(product)
++  return product
++}
++
++exports.updateProduct = async (user, productId, input) => {
++  const { product } = await myProduct(user, productId)
++  const fields = cleanProductInput(input)
++  if (!fields.status) fields.status = product.status // an edit without a status keeps the current one
++  return productModel.update(product.productId, fields)
++}
++
++/** "Delete" is a soft delete: the product stays in the table as INACTIVE. */
++exports.deactivateProduct = async (user, productId) => {
++  const { product } = await myProduct(user, productId)
++  return productModel.update(product.productId, { status: 'INACTIVE' })
++}
++
++exports.myShop = myShop
++exports.myProduct = myProduct
++exports.CATEGORIES = CATEGORIES
++exports.MAX_IMAGES = MAX_IMAGES
++exports.MAX_SIZES = MAX_SIZES
+diff --git a/backend/template.yaml b/backend/template.yaml
+index 583845b..64c4b44 100644
+--- a/backend/template.yaml
++++ b/backend/template.yaml
+@@ -218,6 +218,121 @@ Resources:
+           Type: HttpApi
+           Properties: { ApiId: !Ref HttpApi, Method: POST, Path: /uploads/presign, Auth: { Authorizer: CognitoJwt } }
+ 
++  # ------------------------------------------------------------------
++  # Shop owner: products and stock. Every function is SHOP_OWNER only (checked in
++  # the controller) and finds the shop through the Shop table's OwnerIndex, so each
++  # one gets read access to ShopTable plus only the actions it needs elsewhere.
++  # NOTE: /shops/mine/products is a fixed path and does not clash with /shops/{shopId}
++  # ------------------------------------------------------------------
++  ListMyProductsFunction:
++    Type: AWS::Serverless::Function
++    Properties:
++      Handler: controllers/ownerProduct.controller.listMine
++      Policies:
++        - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
++        - DynamoDBReadPolicy: { TableName: !Ref ProductsTable }
++      Events:
++        Api:
++          Type: HttpApi
++          Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /shops/mine/products, Auth: { Authorizer: CognitoJwt } }
++
++  CreateProductFunction:
++    Type: AWS::Serverless::Function
++    Properties:
++      Handler: controllers/ownerProduct.controller.create
++      Policies:
++        - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
++        - Statement:
++            - Effect: Allow
++              Action: dynamodb:PutItem
++              Resource: !GetAtt ProductsTable.Arn
++      Events:
++        Api:
++          Type: HttpApi
++          Properties: { ApiId: !Ref HttpApi, Method: POST, Path: /products, Auth: { Authorizer: CognitoJwt } }
++
++  UpdateProductFunction:
++    Type: AWS::Serverless::Function
++    Properties:
++      Handler: controllers/ownerProduct.controller.update
++      Policies:
++        - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
++        - Statement:
++            - Effect: Allow
++              Action: [dynamodb:GetItem, dynamodb:UpdateItem]
++              Resource: !GetAtt ProductsTable.Arn
++      Events:
++        Api:
++          Type: HttpApi
++          Properties: { ApiId: !Ref HttpApi, Method: PUT, Path: '/products/{productId}', Auth: { Authorizer: CognitoJwt } }
++
++  DeleteProductFunction:
++    Type: AWS::Serverless::Function
++    Properties:
++      Handler: controllers/ownerProduct.controller.remove
++      Policies:
++        - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
++        - Statement:
++            - Effect: Allow
++              Action: [dynamodb:GetItem, dynamodb:UpdateItem]
++              Resource: !GetAtt ProductsTable.Arn
++      Events:
++        Api:
++          Type: HttpApi
++          Properties: { ApiId: !Ref HttpApi, Method: DELETE, Path: '/products/{productId}', Auth: { Authorizer: CognitoJwt } }
++
++  SetStockFunction:
++    Type: AWS::Serverless::Function
++    Properties:
++      Handler: controllers/inventory.controller.set
++      Policies:
++        - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
++        - Statement:
++            - Effect: Allow
++              Action: dynamodb:GetItem
++              Resource: !GetAtt ProductsTable.Arn
++            - Effect: Allow
++              Action: [dynamodb:Query, dynamodb:BatchWriteItem]
++              Resource: !GetAtt InventoryTable.Arn
++      Events:
++        Api:
++          Type: HttpApi
++          Properties: { ApiId: !Ref HttpApi, Method: PUT, Path: /stock, Auth: { Authorizer: CognitoJwt } }
++
++  GetStockFunction:
++    Type: AWS::Serverless::Function
++    Properties:
++      Handler: controllers/inventory.controller.get
++      Policies:
++        - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
++        - Statement:
++            - Effect: Allow
++              Action: dynamodb:GetItem
++              Resource: !GetAtt ProductsTable.Arn
++        - DynamoDBReadPolicy: { TableName: !Ref InventoryTable }
++      Events:
++        Api:
++          Type: HttpApi
++          Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /stock, Auth: { Authorizer: CognitoJwt } }
++
++  MarkStockDamagedFunction:
++    Type: AWS::Serverless::Function
++    Properties:
++      Handler: controllers/inventory.controller.damaged
++      Policies:
++        - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
++        - Statement:
++            - Effect: Allow
++              Action: dynamodb:GetItem
++              Resource: !GetAtt ProductsTable.Arn
++            - Effect: Allow
++              Action: [dynamodb:Query, dynamodb:BatchWriteItem]
++              Resource: !GetAtt InventoryTable.Arn
++      Events:
++        Api:
++          Type: HttpApi
++          Properties: { ApiId: !Ref HttpApi, Method: POST, Path: /stock/damaged, Auth: { Authorizer: CognitoJwt } }
++
+   # ------------------------------------------------------------------
+   # Image storage (S3). Images are public catalog photos, so only the
+   # shop/ and product/ prefixes are readable by everyone. Uploads happen
+diff --git a/backend/tests/inventory.test.js b/backend/tests/inventory.test.js
+new file mode 100644
+index 0000000..fad2d29
+--- /dev/null
++++ b/backend/tests/inventory.test.js
+@@ -0,0 +1,192 @@
++const test = require('node:test')
++const assert = require('node:assert')
++const shopModel = require('../src/models/shop.model')
++const productModel = require('../src/models/ownerProduct.model')
++const inventoryModel = require('../src/models/inventory.model')
++const inventory = require('../src/services/inventory.service')
++const controller = require('../src/controllers/inventory.controller')
++
++const owner = { userId: 'user-1' }
++const other = { userId: 'user-2' }
++const KEY = 'SHOP#S1#PRODUCT#P1#SIZE#8'
++
++let shops, products, table, writes
++test.beforeEach(() => {
++  shops = [{ shopId: 'S1', ownerId: 'user-1' }, { shopId: 'S2', ownerId: 'user-2' }]
++  products = [
++    { productId: 'P1', shopId: 'S1', sizes: ['7', '8'] },
++    { productId: 'P2', shopId: 'S2', sizes: ['8'] },
++  ]
++  table = new Map() // "stockKey|date" -> record
++  writes = [] // each call to putMany
++  shopModel.findByOwner = async (id) => shops.find((s) => s.ownerId === id)
++  productModel.findById = async (id) => products.find((p) => p.productId === id)
++  inventoryModel.findRange = async (key, from, to) =>
++    [...table.values()].filter((r) => r.stockKey === key && r.rentalDate >= from && r.rentalDate <= to).sort((a, b) => a.rentalDate.localeCompare(b.rentalDate))
++  inventoryModel.putMany = async (items) => {
++    writes.push(items)
++    for (const i of items) table.set(`${i.stockKey}|${i.rentalDate}`, i)
++  }
++})
++
++const rec = (date, o = {}) => {
++  const r = { stockKey: KEY, rentalDate: date, totalQuantity: 10, reservedQuantity: 0, rentedQuantity: 0, availableQuantity: 10, updatedAt: 'old', ...o }
++  table.set(`${r.stockKey}|${date}`, r)
++  return r
++}
++const line = { productId: 'P1', size: '8' }
++const get = (date) => table.get(`${KEY}|${date}`)
++
++test('setStock writes one record per date with the exact Inventory format', async () => {
++  const res = await inventory.setStock(owner, { ...line, from: '2026-12-30', to: '2027-01-02', quantity: 5 })
++  assert.deepStrictEqual(res, { stockKey: KEY, productId: 'P1', size: '8', from: '2026-12-30', to: '2027-01-02', days: 4, totalQuantity: 5 })
++  const items = writes[0]
++  assert.deepStrictEqual(items.map((i) => i.rentalDate), ['2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02']) // crosses a year end
++  for (const i of items) {
++    assert.deepStrictEqual(Object.keys(i).sort(), ['availableQuantity', 'rentalDate', 'rentedQuantity', 'reservedQuantity', 'stockKey', 'totalQuantity', 'updatedAt'])
++    assert.strictEqual(i.stockKey, KEY)
++    assert.strictEqual(i.totalQuantity, 5)
++    assert.strictEqual(i.reservedQuantity, 0)
++    assert.strictEqual(i.rentedQuantity, 0)
++    assert.strictEqual(i.availableQuantity, 5)
++    assert.ok(!Number.isNaN(Date.parse(i.updatedAt)))
++  }
++})
++
++test('setStock handles leap days and a single day', async () => {
++  await inventory.setStock(owner, { ...line, from: '2028-02-28', to: '2028-03-01', quantity: 1 })
++  assert.deepStrictEqual(writes[0].map((i) => i.rentalDate), ['2028-02-28', '2028-02-29', '2028-03-01'])
++  await inventory.setStock(owner, { ...line, from: '2026-12-25', to: '2026-12-25', quantity: 2 })
++  assert.strictEqual(writes[1].length, 1)
++})
++
++test('setStock allows exactly 366 days and rejects 367', async () => {
++  const ok = await inventory.setStock(owner, { ...line, from: '2027-01-01', to: '2027-12-31', quantity: 1 }) // 365 days
++  assert.strictEqual(ok.days, 365)
++  const leap = await inventory.setStock(owner, { ...line, from: '2028-01-01', to: '2028-12-31', quantity: 1 }) // 366 days
++  assert.strictEqual(leap.days, 366)
++  await assert.rejects(() => inventory.setStock(owner, { ...line, from: '2028-01-01', to: '2029-01-01', quantity: 1 }), (e) => e.statusCode === 400 && /366/.test(e.message))
++})
++
++test('setStock keeps reserved and rented and recomputes available', async () => {
++  rec('2026-12-20', { totalQuantity: 10, reservedQuantity: 3, rentedQuantity: 2, availableQuantity: 5 })
++  await inventory.setStock(owner, { ...line, from: '2026-12-19', to: '2026-12-21', quantity: 8 })
++  assert.deepStrictEqual(
++    [get('2026-12-19'), get('2026-12-20'), get('2026-12-21')].map((r) => [r.totalQuantity, r.reservedQuantity, r.rentedQuantity, r.availableQuantity]),
++    [[8, 0, 0, 8], [8, 3, 2, 3], [8, 0, 0, 8]]
++  )
++})
++
++test('setStock rejects a total below reserved + rented and changes nothing', async () => {
++  rec('2026-12-20', { totalQuantity: 10, reservedQuantity: 3, rentedQuantity: 2, availableQuantity: 5 })
++  await assert.rejects(() => inventory.setStock(owner, { ...line, from: '2026-12-19', to: '2026-12-21', quantity: 4 }), (e) => e.statusCode === 409 && /2026-12-20/.test(e.message))
++  assert.strictEqual(writes.length, 0)
++  assert.strictEqual(get('2026-12-19'), undefined)
++  await inventory.setStock(owner, { ...line, from: '2026-12-20', to: '2026-12-20', quantity: 5 }) // exactly reserved + rented is fine
++  assert.strictEqual(get('2026-12-20').availableQuantity, 0)
++  await inventory.setStock(owner, { ...line, from: '2026-12-22', to: '2026-12-22', quantity: 0 }) // zero is allowed when nothing is held
++  assert.strictEqual(get('2026-12-22').totalQuantity, 0)
++})
++
++test('setStock validates quantity and dates', async () => {
++  const base = { ...line, from: '2026-12-20', to: '2026-12-21', quantity: 5 }
++  for (const bad of [
++    { quantity: -1 }, { quantity: 1.5 }, { quantity: '5' }, { quantity: undefined }, { quantity: 10001 },
++    { from: '2026-13-01' }, { from: '2026-02-30' }, { from: '20-12-2026' }, { from: undefined }, { to: 'tomorrow' },
++    { from: '2026-12-22' }, // end before start
++  ]) {
++    await assert.rejects(() => inventory.setStock(owner, { ...base, ...bad }), (e) => e.statusCode === 400, JSON.stringify(bad))
++  }
++  assert.strictEqual(writes.length, 0)
++})
++
++test('stock is only for the caller\'s own products and offered sizes', async () => {
++  const input = { from: '2026-12-20', to: '2026-12-21', quantity: 5 }
++  await assert.rejects(() => inventory.setStock(owner, { ...input, productId: 'P2', size: '8' }), (e) => e.statusCode === 404) // other shop's product
++  await assert.rejects(() => inventory.setStock(other, { ...input, ...line }), (e) => e.statusCode === 404)
++  await assert.rejects(() => inventory.setStock({ userId: 'nobody' }, { ...input, ...line }), (e) => e.statusCode === 404)
++  await assert.rejects(() => inventory.setStock(owner, { ...input, productId: 'NOPE', size: '8' }), (e) => e.statusCode === 404)
++  await assert.rejects(() => inventory.setStock(owner, { ...input, productId: 'P1', size: '12' }), (e) => e.statusCode === 400)
++  await assert.rejects(() => inventory.getStock(owner, { productId: 'P2', size: '8', from: '2026-12-20', to: '2026-12-21' }), (e) => e.statusCode === 404)
++  await assert.rejects(() => inventory.markDamaged(owner, { productId: 'P2', size: '8', from: '2026-12-20', to: '2026-12-21', quantity: 1 }), (e) => e.statusCode === 404)
++  assert.strictEqual(writes.length, 0)
++})
++
++test('the stock key always uses the caller\'s shop, never one from the request', async () => {
++  await inventory.setStock(owner, { ...line, shopId: 'S2', from: '2026-12-20', to: '2026-12-20', quantity: 5 })
++  assert.strictEqual(writes[0][0].stockKey, 'SHOP#S1#PRODUCT#P1#SIZE#8')
++})
++
++test('getStock returns only the records in range, for that size', async () => {
++  rec('2026-12-19'); rec('2026-12-20'); rec('2026-12-22')
++  rec('2026-12-20', { stockKey: 'SHOP#S1#PRODUCT#P1#SIZE#7' })
++  const res = await inventory.getStock(owner, { ...line, from: '2026-12-20', to: '2026-12-21' })
++  assert.strictEqual(res.stockKey, KEY)
++  assert.deepStrictEqual(res.items.map((r) => r.rentalDate), ['2026-12-20'])
++  await assert.rejects(() => inventory.getStock(owner, { ...line, from: '2026-12-20' }), (e) => e.statusCode === 400)
++})
++
++test('markDamaged reduces total and available by N and keeps reserved and rented', async () => {
++  rec('2026-12-20', { totalQuantity: 10, reservedQuantity: 2, rentedQuantity: 1, availableQuantity: 7 })
++  rec('2026-12-21', { totalQuantity: 10, availableQuantity: 10 })
++  const res = await inventory.markDamaged(owner, { ...line, from: '2026-12-20', to: '2026-12-21', quantity: 3 })
++  assert.strictEqual(res.removed, 3)
++  assert.deepStrictEqual([get('2026-12-20').totalQuantity, get('2026-12-20').availableQuantity, get('2026-12-20').reservedQuantity, get('2026-12-20').rentedQuantity], [7, 4, 2, 1])
++  assert.deepStrictEqual([get('2026-12-21').totalQuantity, get('2026-12-21').availableQuantity], [7, 7])
++})
++
++test('markDamaged can use up all free stock but never go below reserved + rented', async () => {
++  rec('2026-12-20', { totalQuantity: 10, reservedQuantity: 4, rentedQuantity: 3, availableQuantity: 3 })
++  rec('2026-12-21', { totalQuantity: 10, reservedQuantity: 0, rentedQuantity: 0, availableQuantity: 10 })
++  await assert.rejects(() => inventory.markDamaged(owner, { ...line, from: '2026-12-20', to: '2026-12-21', quantity: 4 }), (e) => e.statusCode === 409 && /2026-12-20/.test(e.message))
++  assert.strictEqual(writes.length, 0) // the free date was not touched either
++  assert.strictEqual(get('2026-12-21').totalQuantity, 10)
++  await inventory.markDamaged(owner, { ...line, from: '2026-12-20', to: '2026-12-21', quantity: 3 })
++  assert.strictEqual(get('2026-12-20').totalQuantity, 7)
++  assert.strictEqual(get('2026-12-20').availableQuantity, 0)
++})
++
++test('markDamaged needs stock on every date in the range and a valid quantity', async () => {
++  rec('2026-12-20')
++  await assert.rejects(() => inventory.markDamaged(owner, { ...line, from: '2026-12-20', to: '2026-12-22', quantity: 1 }), (e) => e.statusCode === 400 && /2026-12-21/.test(e.message))
++  for (const quantity of [0, -2, 1.2, '1', undefined]) {
++    await assert.rejects(() => inventory.markDamaged(owner, { ...line, from: '2026-12-20', to: '2026-12-20', quantity }), (e) => e.statusCode === 400)
++  }
++  assert.strictEqual(writes.length, 0)
++})
++
++test('controllers are for SHOP_OWNER only', async () => {
++  const event = (role) => ({
++    requestContext: { authorizer: { jwt: { claims: { sub: 'user-1', 'cognito:groups': role } } } },
++    queryStringParameters: { ...line, from: '2026-12-20', to: '2026-12-21' },
++    body: JSON.stringify({ ...line, from: '2026-12-20', to: '2026-12-21', quantity: 5 }),
++  })
++  for (const fn of [controller.set, controller.get, controller.damaged]) {
++    assert.strictEqual((await fn(event('CUSTOMER'))).statusCode, 403)
++  }
++  assert.strictEqual((await controller.set(event('SHOP_OWNER'))).statusCode, 200)
++  assert.strictEqual((await controller.get(event('SHOP_OWNER'))).statusCode, 200)
++})
++
++test('putMany sends chunks of at most 25 and retries unprocessed items', async () => {
++  // Real model, stubbed DynamoDB client
++  delete require.cache[require.resolve('../src/models/inventory.model')]
++  const dbUtils = require('../src/utils/db')
++  const sent = []
++  const realSend = dbUtils.doc.send
++  dbUtils.doc.send = async (cmd) => {
++    const reqs = Object.values(cmd.input.RequestItems)[0]
++    sent.push(reqs.length)
++    // the very first call leaves 2 items unprocessed
++    if (sent.length === 1) return { UnprocessedItems: { [Object.keys(cmd.input.RequestItems)[0]]: reqs.slice(0, 2) } }
++    return {}
++  }
++  try {
++    const real = require('../src/models/inventory.model')
++    await real.putMany(Array.from({ length: 60 }, (_, i) => ({ stockKey: 'k', rentalDate: String(i) })))
++    assert.deepStrictEqual(sent, [25, 2, 25, 10])
++  } finally {
++    dbUtils.doc.send = realSend
++    delete require.cache[require.resolve('../src/models/inventory.model')]
++  }
++})
+diff --git a/backend/tests/ownerProducts.test.js b/backend/tests/ownerProducts.test.js
+new file mode 100644
+index 0000000..afac204
+--- /dev/null
++++ b/backend/tests/ownerProducts.test.js
+@@ -0,0 +1,141 @@
++const test = require('node:test')
++const assert = require('node:assert')
++const shopModel = require('../src/models/shop.model')
++const productModel = require('../src/models/ownerProduct.model')
++const s3Model = require('../src/models/s3.model')
++const service = require('../src/services/ownerProduct.service')
++const controller = require('../src/controllers/ownerProduct.controller')
++
++const owner = { userId: 'user-1' }
++const other = { userId: 'user-2' }
++const valid = {
++  name: 'Snow Boots',
++  category: 'Boots',
++  description: 'Warm and waterproof',
++  images: ['https://bucket.s3.ap-south-1.amazonaws.com/product/user-1/a.jpg'],
++  sizes: ['7', '8', '9'],
++  rentalPricePerDay: 250,
++  securityDeposit: 1000,
++}
++
++let shops, products
++test.beforeEach(() => {
++  shops = [
++    { shopId: 'S1', ownerId: 'user-1', approvalStatus: 'PENDING' }, // pending shops may add products
++    { shopId: 'S2', ownerId: 'user-2', approvalStatus: 'APPROVED' },
++  ]
++  products = []
++  shopModel.findByOwner = async (id) => shops.find((s) => s.ownerId === id)
++  productModel.findByShop = async (shopId) => products.filter((p) => p.shopId === shopId)
++  productModel.findById = async (id) => products.find((p) => p.productId === id)
++  productModel.create = async (p) => { products.push(p) }
++  productModel.update = async (id, f) => Object.assign(products.find((p) => p.productId === id), f)
++  s3Model.publicUrlPrefix = () => 'https://bucket.s3.'
++})
++
++test('creates an ACTIVE product in the caller\'s own shop with a P + 8 hex id', async () => {
++  const p = await service.createProduct(owner, { ...valid, shopId: 'S2' }) // a shopId in the body is ignored
++  assert.match(p.productId, /^P[0-9A-F]{8}$/)
++  assert.strictEqual(p.shopId, 'S1')
++  assert.strictEqual(p.status, 'ACTIVE')
++  assert.deepStrictEqual(Object.keys(p).sort(), ['category', 'description', 'images', 'name', 'productId', 'rentalPricePerDay', 'securityDeposit', 'shopId', 'sizes', 'status'])
++})
++
++test('a user without a shop cannot create products', async () => {
++  await assert.rejects(() => service.createProduct({ userId: 'nobody' }, valid), (e) => e.statusCode === 404)
++})
++
++test('rejects invalid product input', async () => {
++  const bad = [
++    { name: 'x' },
++    { name: 'x'.repeat(81) },
++    { category: 'Hats' },
++    { description: 'x'.repeat(501) },
++    { sizes: [] },
++    { sizes: new Array(11).fill(0).map((_, i) => String(i)) },
++    { sizes: ['7', ''] },
++    { sizes: ['7', 8] },
++    { sizes: ['7', '7'] },
++    { sizes: 'S' },
++    { rentalPricePerDay: 0 },
++    { rentalPricePerDay: -5 },
++    { rentalPricePerDay: '250' },
++    { rentalPricePerDay: Infinity },
++    { securityDeposit: -1 },
++    { securityDeposit: 'a lot' },
++    { images: new Array(5).fill('https://bucket.s3.ap-south-1.amazonaws.com/product/a.jpg') },
++    { images: ['https://evil.com/a.jpg'] },
++    { images: [42] },
++    { status: 'DELETED' },
++  ]
++  for (const b of bad) {
++    await assert.rejects(() => service.createProduct(owner, { ...valid, ...b }), (e) => e.statusCode === 400, JSON.stringify(b))
++  }
++  assert.strictEqual(products.length, 0)
++})
++
++test('accepts the edge values: 2-char name, 10 sizes, 4 images, 500-char description, deposit 0', async () => {
++  const p = await service.createProduct(owner, {
++    ...valid,
++    name: 'ab',
++    description: 'x'.repeat(500),
++    sizes: Array.from({ length: 10 }, (_, i) => String(i + 1)),
++    images: new Array(4).fill('https://bucket.s3.ap-south-1.amazonaws.com/product/a.jpg'),
++    securityDeposit: 0,
++  })
++  assert.strictEqual(p.sizes.length, 10)
++  assert.strictEqual(p.securityDeposit, 0)
++})
++
++test('lists only my shop\'s products, including inactive ones', async () => {
++  const mine = await service.createProduct(owner, valid)
++  await service.deactivateProduct(owner, mine.productId)
++  await service.createProduct(other, valid)
++  const list = await service.listMine(owner)
++  assert.strictEqual(list.length, 1)
++  assert.strictEqual(list[0].status, 'INACTIVE')
++})
++
++test('owner can edit their product; an edit without status keeps the current status', async () => {
++  const p = await service.createProduct(owner, valid)
++  await service.deactivateProduct(owner, p.productId)
++  const edited = await service.updateProduct(owner, p.productId, { ...valid, name: 'Renamed' })
++  assert.strictEqual(edited.name, 'Renamed')
++  assert.strictEqual(edited.status, 'INACTIVE')
++  const back = await service.updateProduct(owner, p.productId, { ...valid, status: 'ACTIVE' })
++  assert.strictEqual(back.status, 'ACTIVE')
++})
++
++test('an owner cannot edit or delete another shop\'s product', async () => {
++  const theirs = await service.createProduct(other, valid)
++  await assert.rejects(() => service.updateProduct(owner, theirs.productId, { ...valid, name: 'Hijacked' }), (e) => e.statusCode === 404)
++  await assert.rejects(() => service.deactivateProduct(owner, theirs.productId), (e) => e.statusCode === 404)
++  assert.strictEqual(products[0].name, 'Snow Boots')
++  assert.strictEqual(products[0].status, 'ACTIVE')
++})
++
++test('unknown product id is 404', async () => {
++  await assert.rejects(() => service.updateProduct(owner, 'PDEADBEEF', valid), (e) => e.statusCode === 404)
++  await assert.rejects(() => service.deactivateProduct(owner, undefined), (e) => e.statusCode === 404)
++})
++
++test('delete is a soft delete: the product stays, as INACTIVE', async () => {
++  const p = await service.createProduct(owner, valid)
++  const res = await service.deactivateProduct(owner, p.productId)
++  assert.strictEqual(res.status, 'INACTIVE')
++  assert.strictEqual(products.length, 1)
++})
++
++test('controllers are for SHOP_OWNER only', async () => {
++  const event = (role) => ({
++    requestContext: { authorizer: { jwt: { claims: { sub: 'user-1', 'cognito:groups': role } } } },
++    pathParameters: { productId: 'PDEADBEEF' },
++    body: JSON.stringify(valid),
++  })
++  for (const fn of [controller.listMine, controller.create, controller.update, controller.remove]) {
++    assert.strictEqual((await fn(event('CUSTOMER'))).statusCode, 403)
++    assert.strictEqual((await fn({ requestContext: {} })).statusCode, 403)
++  }
++  assert.strictEqual((await controller.listMine(event('SHOP_OWNER'))).statusCode, 200)
++  assert.strictEqual((await controller.create(event('SHOP_OWNER'))).statusCode, 201)
++})
+diff --git a/frontend/src/app/routes/shops.routes.jsx b/frontend/src/app/routes/shops.routes.jsx
+index 2a2a3d0..72306e8 100644
+--- a/frontend/src/app/routes/shops.routes.jsx
++++ b/frontend/src/app/routes/shops.routes.jsx
+@@ -1,17 +1,21 @@
+ import { Route } from 'react-router-dom'
+ import ProtectedRoute from '@/app/routes/ProtectedRoute'
+-import ComingSoon from '@/views/components/ComingSoon'
+ import ShopRegister from '@/views/pages/shops/ShopRegister'
+ import ShopDashboard from '@/views/pages/shops/ShopDashboard'
+ import ShopProfile from '@/views/pages/shops/ShopProfile'
++import ShopProducts from '@/views/pages/shops/ShopProducts'
++import ShopProductEdit from '@/views/pages/shops/ShopProductEdit'
++import ShopStock from '@/views/pages/shops/ShopStock'
+ 
+-/** Shop management routes. Products and stock pages are built in the next branch. */
++/** Shop management routes: registration, profile, products and stock. */
+ const owner = (el) => <ProtectedRoute roles={['SHOP_OWNER']}>{el}</ProtectedRoute>
+ 
+ export default [
+   <Route key="shop-register" path="/shop/register" element={<ProtectedRoute><ShopRegister /></ProtectedRoute>} />,
+   <Route key="shop-dashboard" path="/shop/dashboard" element={owner(<ShopDashboard />)} />,
+   <Route key="shop-profile" path="/shop/profile" element={owner(<ShopProfile />)} />,
+-  <Route key="shop-products" path="/shop/products" element={owner(<ComingSoon title="Products" />)} />,
+-  <Route key="shop-stock" path="/shop/stock" element={owner(<ComingSoon title="Stock" />)} />,
++  <Route key="shop-products" path="/shop/products" element={owner(<ShopProducts />)} />,
++  <Route key="shop-product-new" path="/shop/products/new" element={owner(<ShopProductEdit />)} />,
++  <Route key="shop-product-edit" path="/shop/products/:productId/edit" element={owner(<ShopProductEdit />)} />,
++  <Route key="shop-stock" path="/shop/stock" element={owner(<ShopStock />)} />,
+ ]
+diff --git a/frontend/src/controllers/shopProducts.controller.js b/frontend/src/controllers/shopProducts.controller.js
+new file mode 100644
+index 0000000..dbf11cf
+--- /dev/null
++++ b/frontend/src/controllers/shopProducts.controller.js
+@@ -0,0 +1,23 @@
++import { useAsync } from '@/controllers/useAsync'
++import { shopProductsService } from '@/services/shopProducts.service'
++import { productToPayload, PRODUCT_STATUS } from '@/models/product'
++
++/** All products of the owner's shop (including inactive). */
++export const useMyProducts = (enabled = true) =>
++  useAsync(() => (enabled ? shopProductsService.listMine() : Promise.resolve([])), [enabled])
++
++/** Stock records for one product size and date range. Pass enabled=false until the choice is valid. */
++export const useStock = ({ productId, size, from, to }, enabled = true) =>
++  useAsync(
++    () => (enabled ? shopProductsService.getStock({ productId, size, from, to }) : Promise.resolve(null)),
++    [enabled, productId, size, from, to]
++  )
++
++export const shopProductsActions = {
++  create: shopProductsService.create,
++  update: shopProductsService.update,
++  deactivate: shopProductsService.deactivate,
++  reactivate: (product) => shopProductsService.update(product.productId, productToPayload(product, PRODUCT_STATUS.ACTIVE)),
++  setStock: shopProductsService.setStock,
++  markDamaged: shopProductsService.markDamaged,
++}
+diff --git a/frontend/src/models/product.js b/frontend/src/models/product.js
+new file mode 100644
+index 0000000..4f842a1
+--- /dev/null
++++ b/frontend/src/models/product.js
+@@ -0,0 +1,78 @@
++import { CATEGORIES } from '@/models/constants'
++
++// Pure rules for a shop owner's products. They mirror the backend validation (ownerProduct.service.js).
++export const MAX_PRODUCT_IMAGES = 4
++export const MAX_SIZES = 10
++export const MAX_SIZE_LENGTH = 20
++export const PRODUCT_STATUS = { ACTIVE: 'ACTIVE', INACTIVE: 'INACTIVE' }
++
++export const emptyProduct = {
++  name: '',
++  category: CATEGORIES[0],
++  description: '',
++  sizes: '', // typed as "7, 8, 9"
++  rentalPricePerDay: '',
++  securityDeposit: '',
++  images: [],
++}
++
++/** "7, 8 ,9" -> ['7', '8', '9'] */
++export const parseSizes = (text) => String(text || '').split(',').map((s) => s.trim()).filter(Boolean)
++
++const toNumber = (v) => (typeof v === 'number' ? v : String(v ?? '').trim() === '' ? NaN : Number(v))
++
++/** Form values (text fields) -> the object the API expects. */
++export function toProductPayload(f) {
++  return {
++    name: f.name.trim(),
++    category: f.category,
++    description: f.description.trim(),
++    sizes: Array.isArray(f.sizes) ? f.sizes : parseSizes(f.sizes),
++    rentalPricePerDay: toNumber(f.rentalPricePerDay),
++    securityDeposit: toNumber(f.securityDeposit),
++    images: f.images,
++  }
++}
++
++/** A saved product -> form values (for the edit page). */
++export const productToForm = (p) => ({
++  name: p.name,
++  category: p.category,
++  description: p.description || '',
++  sizes: (p.sizes || []).join(', '),
++  rentalPricePerDay: String(p.rentalPricePerDay),
++  securityDeposit: String(p.securityDeposit),
++  images: p.images || [],
++})
++
++/** A saved product -> API payload with a new status (used to deactivate or reactivate from the list). */
++export const productToPayload = (p, status) => ({
++  name: p.name,
++  category: p.category,
++  description: p.description || '',
++  sizes: p.sizes,
++  rentalPricePerDay: p.rentalPricePerDay,
++  securityDeposit: p.securityDeposit,
++  images: p.images || [],
++  status,
++})
++
++/** Checks an API payload (see toProductPayload). Returns field -> message. Empty object means valid. */
++export function validateProduct(p) {
++  const e = {}
++  if (p.name.length < 2 || p.name.length > 80) e.name = 'Name must be 2 to 80 characters.'
++  if (!CATEGORIES.includes(p.category)) e.category = 'Choose a category.'
++  if (p.description.length > 500) e.description = 'Description can be at most 500 characters.'
++  if (p.sizes.length < 1 || p.sizes.length > MAX_SIZES) e.sizes = `Enter 1 to ${MAX_SIZES} sizes, separated by commas.`
++  else if (p.sizes.some((s) => s.length > MAX_SIZE_LENGTH)) e.sizes = `Each size can be at most ${MAX_SIZE_LENGTH} characters.`
++  else if (new Set(p.sizes).size !== p.sizes.length) e.sizes = 'Sizes must be different from each other.'
++  if (!Number.isFinite(p.rentalPricePerDay) || p.rentalPricePerDay <= 0) e.rentalPricePerDay = 'Enter a price greater than 0.'
++  if (!Number.isFinite(p.securityDeposit) || p.securityDeposit < 0) e.securityDeposit = 'Enter a deposit of 0 or more.'
++  if (p.images.length > MAX_PRODUCT_IMAGES) e.images = `You can add up to ${MAX_PRODUCT_IMAGES} photos.`
++  return e
++}
++
++export const firstError = (errors) => Object.values(errors)[0]
++
++/** "P" + 8 uppercase hex, same as the backend. Used by mock mode only. */
++export const newProductId = () => `P${Math.random().toString(16).slice(2, 10).toUpperCase().padEnd(8, '0')}`
+diff --git a/frontend/src/models/stock.js b/frontend/src/models/stock.js
+new file mode 100644
+index 0000000..73ed968
+--- /dev/null
++++ b/frontend/src/models/stock.js
+@@ -0,0 +1,78 @@
++// Pure rules for date-based stock. They mirror the backend (inventory.service.js) so mock mode behaves the same.
++export const MAX_STOCK_DAYS = 366
++export const MAX_QUANTITY = 10000
++const DAY_MS = 86400000
++
++/** Local calendar date as "YYYY-MM-DD" (what <input type="date"> uses). */
++export const toISODate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
++export const addDays = (iso, n) => {
++  const [y, m, d] = iso.split('-').map(Number)
++  return toISODate(new Date(y, m - 1, d + n))
++}
++
++function parseDate(value) {
++  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return NaN
++  const ms = Date.parse(`${value}T00:00:00Z`)
++  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === value ? ms : NaN
++}
++
++/** Message for a bad range, or null if the range is fine. */
++export function rangeProblem(from, to) {
++  const a = parseDate(from)
++  const b = parseDate(to)
++  if (Number.isNaN(a)) return 'Choose a start date.'
++  if (Number.isNaN(b)) return 'Choose an end date.'
++  if (b < a) return 'The end date must be on or after the start date.'
++  if ((b - a) / DAY_MS + 1 > MAX_STOCK_DAYS) return `Choose at most ${MAX_STOCK_DAYS} days at a time.`
++  return null
++}
++
++/** Every date from `from` to `to` inclusive. Throws if the range is invalid. */
++export function dateRange(from, to) {
++  const problem = rangeProblem(from, to)
++  if (problem) throw new Error(problem)
++  const start = parseDate(from)
++  const days = (parseDate(to) - start) / DAY_MS + 1
++  return Array.from({ length: days }, (_, i) => new Date(start + i * DAY_MS).toISOString().slice(0, 10))
++}
++
++export const quantityProblem = (q, min) =>
++  Number.isInteger(q) && q >= min && q <= MAX_QUANTITY ? null : `Quantity must be a whole number from ${min} to ${MAX_QUANTITY}.`
++
++/** "5" -> 5, "" or "abc" -> NaN */
++export const parseQuantity = (text) => (String(text ?? '').trim() === '' ? NaN : Number(text))
++
++const held = (r) => (r?.reservedQuantity ?? 0) + (r?.rentedQuantity ?? 0)
++
++export const stockKeyFor = (shopId, productId, size) => `SHOP#${shopId}#PRODUCT#${productId}#SIZE#${size}`
++
++/** New records for "set stock". `existing` = Map(date -> record). Throws if the total is below reserved + rented. */
++export function buildStock(stockKey, dates, existing, total, now = new Date().toISOString()) {
++  const low = dates.find((d) => total < held(existing.get(d)))
++  if (low) {
++    const r = existing.get(low)
++    throw new Error(`On ${low} ${r.reservedQuantity ?? 0} are reserved and ${r.rentedQuantity ?? 0} are rented, so the total cannot be less than ${held(r)}. Nothing was changed.`)
++  }
++  return dates.map((rentalDate) => {
++    const old = existing.get(rentalDate)
++    const reservedQuantity = old?.reservedQuantity ?? 0
++    const rentedQuantity = old?.rentedQuantity ?? 0
++    return { ...old, stockKey, rentalDate, totalQuantity: total, reservedQuantity, rentedQuantity, availableQuantity: total - reservedQuantity - rentedQuantity, updatedAt: now }
++  })
++}
++
++/** New records for "mark damaged". Every date needs a record and must keep total >= reserved + rented. */
++export function removeStock(dates, existing, n, now = new Date().toISOString()) {
++  const missing = dates.filter((d) => !existing.has(d))
++  if (missing.length) throw new Error(`Stock has not been set for ${missing.length} date(s) in this range, starting ${missing[0]}. Set the stock first.`)
++  const low = dates.find((d) => existing.get(d).totalQuantity - n < held(existing.get(d)))
++  if (low) {
++    const r = existing.get(low)
++    throw new Error(`On ${low} only ${r.totalQuantity - held(r)} are free (the rest are reserved or rented), so ${n} cannot be marked damaged. Nothing was changed.`)
++  }
++  return dates.map((d) => {
++    const old = existing.get(d)
++    const totalQuantity = old.totalQuantity - n
++    return { ...old, totalQuantity, availableQuantity: totalQuantity - held(old), updatedAt: now }
++  })
++}
+diff --git a/frontend/src/services/mock/mockShopProducts.js b/frontend/src/services/mock/mockShopProducts.js
+new file mode 100644
+index 0000000..1094a72
+--- /dev/null
++++ b/frontend/src/services/mock/mockShopProducts.js
+@@ -0,0 +1,114 @@
++// Browser-only stand-in for the owner product and stock endpoints, used until VITE_API_URL is set.
++// Applies the same rules as the backend. Data lives in localStorage.
++import { mockShopOwner } from '@/services/mock/mockShopOwner'
++import { validateProduct, firstError, newProductId, PRODUCT_STATUS } from '@/models/product'
++import { dateRange, quantityProblem, buildStock, removeStock, stockKeyFor } from '@/models/stock'
++
++const PRODUCTS_KEY = 'wg_mock_products' // [product]
++const STOCK_KEY = 'wg_mock_inventory' // { [stockKey]: { [rentalDate]: record } }
++const delay = (ms = 250) => new Promise((r) => setTimeout(r, ms))
++const read = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d } catch { return d } }
++const write = (k, v) => localStorage.setItem(k, JSON.stringify(v))
++
++const myShop = async () => {
++  const shop = await mockShopOwner.getMine() // also checks that someone is logged in
++  if (!shop) throw new Error('You have not registered a shop yet')
++  return shop
++}
++
++const cleanPayload = (input) => {
++  const p = {
++    ...input,
++    name: String(input.name ?? '').trim(),
++    description: String(input.description ?? '').trim(),
++    sizes: Array.isArray(input.sizes) ? input.sizes.map((s) => String(s).trim()) : [],
++    images: input.images ?? [],
++  }
++  const problem = firstError(validateProduct(p))
++  if (problem) throw new Error(problem)
++  const { name, category, description, sizes, rentalPricePerDay, securityDeposit, images } = p
++  return { name, category, description, images, sizes, rentalPricePerDay, securityDeposit }
++}
++
++async function myProduct(productId) {
++  const shop = await myShop()
++  const product = read(PRODUCTS_KEY, []).find((p) => p.productId === productId && p.shopId === shop.shopId)
++  if (!product) throw new Error('Product not found')
++  return { shop, product }
++}
++
++async function resolveLine({ productId, size }) {
++  const { shop, product } = await myProduct(productId)
++  if (!product.sizes.includes(size)) throw new Error('Choose one of the sizes this product offers')
++  return { product, stockKey: stockKeyFor(shop.shopId, product.productId, size) }
++}
++
++const recordsOf = (stockKey, dates) => {
++  const all = read(STOCK_KEY, {})[stockKey] || {}
++  return new Map(dates.filter((d) => all[d]).map((d) => [d, all[d]]))
++}
++const save = (stockKey, records) => {
++  const all = read(STOCK_KEY, {})
++  all[stockKey] = { ...(all[stockKey] || {}), ...Object.fromEntries(records.map((r) => [r.rentalDate, r])) }
++  write(STOCK_KEY, all)
++}
++const rangeOf = (input) => dateRange(input.from, input.to)
++const summary = (stockKey, product, size, dates) => ({ stockKey, productId: product.productId, size, from: dates[0], to: dates[dates.length - 1], days: dates.length })
++
++export const mockShopProducts = {
++  async listMine() {
++    await delay(150)
++    const shop = await myShop()
++    return read(PRODUCTS_KEY, []).filter((p) => p.shopId === shop.shopId).sort((a, b) => a.name.localeCompare(b.name))
++  },
++  async create(input) {
++    await delay()
++    const clean = cleanPayload(input)
++    const shop = await myShop()
++    const product = { productId: newProductId(), shopId: shop.shopId, ...clean, status: PRODUCT_STATUS.ACTIVE }
++    write(PRODUCTS_KEY, [...read(PRODUCTS_KEY, []), product])
++    return product
++  },
++  async update(productId, input) {
++    await delay()
++    const { product } = await myProduct(productId)
++    const fields = cleanPayload(input)
++    if (input.status !== undefined && !Object.values(PRODUCT_STATUS).includes(input.status)) throw new Error('Status must be ACTIVE or INACTIVE')
++    const updated = { ...product, ...fields, status: input.status ?? product.status }
++    write(PRODUCTS_KEY, read(PRODUCTS_KEY, []).map((p) => (p.productId === productId ? updated : p)))
++    return updated
++  },
++  async deactivate(productId) {
++    await delay()
++    const { product } = await myProduct(productId)
++    const updated = { ...product, status: PRODUCT_STATUS.INACTIVE }
++    write(PRODUCTS_KEY, read(PRODUCTS_KEY, []).map((p) => (p.productId === productId ? updated : p)))
++    return updated
++  },
++
++  async getStock(query) {
++    await delay(150)
++    const { product, stockKey } = await resolveLine(query)
++    const dates = rangeOf(query)
++    const items = dates.map((d) => recordsOf(stockKey, dates).get(d)).filter(Boolean)
++    return { ...summary(stockKey, product, query.size, dates), items }
++  },
++  async setStock(input) {
++    await delay()
++    const { product, stockKey } = await resolveLine(input)
++    const problem = quantityProblem(input.quantity, 0)
++    if (problem) throw new Error(problem)
++    const dates = rangeOf(input)
++    save(stockKey, buildStock(stockKey, dates, recordsOf(stockKey, dates), input.quantity))
++    return { ...summary(stockKey, product, input.size, dates), totalQuantity: input.quantity }
++  },
++  async markDamaged(input) {
++    await delay()
++    const { product, stockKey } = await resolveLine(input)
++    const problem = quantityProblem(input.quantity, 1)
++    if (problem) throw new Error(problem)
++    const dates = rangeOf(input)
++    save(stockKey, removeStock(dates, recordsOf(stockKey, dates), input.quantity))
++    return { ...summary(stockKey, product, input.size, dates), removed: input.quantity }
++  },
++}
+diff --git a/frontend/src/services/shopProducts.service.js b/frontend/src/services/shopProducts.service.js
+new file mode 100644
+index 0000000..fd0fff9
+--- /dev/null
++++ b/frontend/src/services/shopProducts.service.js
+@@ -0,0 +1,28 @@
++import { api } from '@/services/http'
++import { mockShopProducts } from '@/services/mock/mockShopProducts'
++import { useMockApi } from '@/config'
++
++const id = (productId) => encodeURIComponent(productId)
++
++/** Shop owner's products and stock. The server takes the shop from the login, so no shopId is ever sent. */
++export const shopProductsService = {
++  /** Every product of my shop, including inactive ones. */
++  async listMine() {
++    if (useMockApi) return mockShopProducts.listMine()
++    return (await api('/shops/mine/products', { auth: true })).items
++  },
++  create: (input) => (useMockApi ? mockShopProducts.create(input) : api('/products', { method: 'POST', body: input, auth: true })),
++  update: (productId, input) =>
++    useMockApi ? mockShopProducts.update(productId, input) : api(`/products/${id(productId)}`, { method: 'PUT', body: input, auth: true }),
++  /** Soft delete: the product becomes INACTIVE. */
++  deactivate: (productId) =>
++    useMockApi ? mockShopProducts.deactivate(productId) : api(`/products/${id(productId)}`, { method: 'DELETE', auth: true }),
++
++  /** { productId, size, from, to } -> { stockKey, items: [date records] } */
++  getStock: (query) => (useMockApi ? mockShopProducts.getStock(query) : api('/stock', { query, auth: true })),
++  /** { productId, size, from, to, quantity } sets the total for every date in the range. */
++  setStock: (input) => (useMockApi ? mockShopProducts.setStock(input) : api('/stock', { method: 'PUT', body: input, auth: true })),
++  /** { productId, size, from, to, quantity } takes that many units out of stock for the range. */
++  markDamaged: (input) =>
++    useMockApi ? mockShopProducts.markDamaged(input) : api('/stock/damaged', { method: 'POST', body: input, auth: true }),
++}
+diff --git a/frontend/src/styles/index.css b/frontend/src/styles/index.css
+index 470ed51..c74cd29 100644
+--- a/frontend/src/styles/index.css
++++ b/frontend/src/styles/index.css
+@@ -240,3 +240,32 @@ label { display: grid; gap: 5px; font-size: .85rem; font-weight: 500; color: var
+ .dash-link { display: grid; gap: 2px; text-decoration: none; color: var(--ink); transition: border-color .15s; }
+ .dash-link:hover { border-color: var(--saffron); }
+ @media (max-width: 800px) { .dash-grid { grid-template-columns: 1fr; } }
++
++/* ---- shop products and stock ---- */
++textarea { font: inherit; color: var(--ink); background: var(--surface); border: 1.5px solid var(--line); border-radius: 10px; padding: 10px 12px; width: 100%; resize: vertical; }
++textarea:focus-visible { outline: 2px solid var(--glacier); outline-offset: 2px; }
++.success-text { color: #17532f; font-size: .88rem; margin: 4px 0 10px; }
++.owner-list { display: grid; gap: 0; }
++.owner-product { display: grid; grid-template-columns: 110px 1fr auto; gap: 16px; align-items: center; }
++.owner-product.is-inactive { opacity: .75; }
++.owner-thumb { width: 110px; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); }
++.owner-thumb .pimg.placeholder { font-size: 2rem; }
++.owner-product-main h3 { margin-bottom: 4px; }
++.owner-product-main p { margin: 2px 0; }
++.chip-off { background: #fdeceb; color: #7a1a15; }
++.owner-product-actions { justify-content: flex-end; }
++.stock-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: start; }
++.stock-actions .panel { display: grid; gap: 10px; }
++.stock-actions .panel h2 { margin-bottom: 0; }
++.stock-actions .panel .btn { justify-self: start; }
++.stock-scroll { max-height: 380px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
++.stock-table { width: 100%; border-collapse: collapse; font-size: .92rem; }
++.stock-table th, .stock-table td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); }
++.stock-table th { position: sticky; top: 0; background: var(--ice); color: var(--ink-soft); font-weight: 600; }
++.stock-unset td { color: var(--muted); }
++@media (max-width: 700px) {
++  .owner-product { grid-template-columns: 80px 1fr; }
++  .owner-thumb { width: 80px; }
++  .owner-product-actions { grid-column: 1 / -1; justify-content: flex-start; }
++  .stock-actions { grid-template-columns: 1fr; }
++}
+diff --git a/frontend/src/views/pages/shops/ProductForm.jsx b/frontend/src/views/pages/shops/ProductForm.jsx
+new file mode 100644
+index 0000000..b13bb43
+--- /dev/null
++++ b/frontend/src/views/pages/shops/ProductForm.jsx
+@@ -0,0 +1,69 @@
++import { useState } from 'react'
++import { CATEGORIES } from '@/models/constants'
++import { emptyProduct, toProductPayload, validateProduct, MAX_PRODUCT_IMAGES, MAX_SIZES } from '@/models/product'
++import ImageUploader from '@/views/components/ImageUploader'
++
++/** Shared by "add product" and "edit product". onSubmit(payload) may throw; the message is shown. */
++export default function ProductForm({ initial = emptyProduct, submitLabel, onSubmit }) {
++  const [form, setForm] = useState({ ...emptyProduct, ...initial })
++  const [errors, setErrors] = useState({})
++  const [serverError, setServerError] = useState('')
++  const [busy, setBusy] = useState(false)
++  const set = (k) => (e) => setForm({ ...form, [k]: e.target.value })
++
++  const submit = async (e) => {
++    e.preventDefault()
++    const payload = toProductPayload(form)
++    const found = validateProduct(payload)
++    setErrors(found)
++    if (Object.keys(found).length) return
++    setBusy(true); setServerError('')
++    try {
++      await onSubmit(payload)
++    } catch (err) {
++      setServerError(err.message)
++    } finally { setBusy(false) }
++  }
++
++  return (
++    <form className="panel auth-form" onSubmit={submit} noValidate>
++      <label>Product name
++        <input value={form.name} onChange={set('name')} maxLength={80} />
++        {errors.name && <span className="error-text">{errors.name}</span>}
++      </label>
++      <label>Category
++        <select value={form.category} onChange={set('category')}>
++          {CATEGORIES.map((c) => <option key={c}>{c}</option>)}
++        </select>
++        {errors.category && <span className="error-text">{errors.category}</span>}
++      </label>
++      <label>Description
++        <textarea rows={4} value={form.description} onChange={set('description')} maxLength={500} />
++        <span className="note">{form.description.length} / 500</span>
++        {errors.description && <span className="error-text">{errors.description}</span>}
++      </label>
++      <label>Sizes (separate with commas)
++        <input value={form.sizes} onChange={set('sizes')} placeholder="7, 8, 9, 10" />
++        <span className="note">Up to {MAX_SIZES} sizes, for example 7, 8, 9 or S, M, L.</span>
++        {errors.sizes && <span className="error-text">{errors.sizes}</span>}
++      </label>
++      <div className="form-grid">
++        <label>Rental price per day (₹)
++          <input type="number" min="0" step="any" inputMode="decimal" value={form.rentalPricePerDay} onChange={set('rentalPricePerDay')} />
++          {errors.rentalPricePerDay && <span className="error-text">{errors.rentalPricePerDay}</span>}
++        </label>
++        <label>Refundable security deposit (₹)
++          <input type="number" min="0" step="any" inputMode="decimal" value={form.securityDeposit} onChange={set('securityDeposit')} />
++          {errors.securityDeposit && <span className="error-text">{errors.securityDeposit}</span>}
++        </label>
++      </div>
++      <div>
++        <span className="field-label">Photos</span>
++        <ImageUploader images={form.images} onChange={(images) => setForm((f) => ({ ...f, images }))} kind="product" max={MAX_PRODUCT_IMAGES} />
++        {errors.images && <span className="error-text">{errors.images}</span>}
++      </div>
++      {serverError && <p className="error-text" role="alert">{serverError}</p>}
++      <button className="btn btn-primary btn-block" disabled={busy}>{busy ? 'Saving…' : submitLabel}</button>
++    </form>
++  )
++}
+diff --git a/frontend/src/views/pages/shops/ShopProductEdit.jsx b/frontend/src/views/pages/shops/ShopProductEdit.jsx
+new file mode 100644
+index 0000000..9e921c3
+--- /dev/null
++++ b/frontend/src/views/pages/shops/ShopProductEdit.jsx
+@@ -0,0 +1,45 @@
++import { Link, Navigate, useNavigate, useParams } from 'react-router-dom'
++import { useMyShop } from '@/controllers/shopOwner.controller'
++import { useMyProducts, shopProductsActions } from '@/controllers/shopProducts.controller'
++import { productToForm } from '@/models/product'
++import ProductForm from '@/views/pages/shops/ProductForm'
++import { Loader, ErrorBox } from '@/views/components/State'
++
++/** Route /shop/products/new (no productId) and /shop/products/:productId/edit. */
++export default function ShopProductEdit() {
++  const { productId } = useParams()
++  const navigate = useNavigate()
++  const shop = useMyShop()
++  const products = useMyProducts(!!shop.data)
++
++  if (shop.loading || (shop.data && products.loading)) return <div className="container section"><Loader /></div>
++  if (shop.error) return <div className="container section"><ErrorBox message={shop.error.message} onRetry={shop.reload} /></div>
++  if (!shop.data) return <Navigate to="/shop/register" replace />
++  if (products.error) return <div className="container section"><ErrorBox message={products.error.message} onRetry={products.reload} /></div>
++
++  const product = productId ? products.data.find((p) => p.productId === productId) : null
++  if (productId && !product) {
++    return (
++      <div className="container narrow section">
++        <ErrorBox message="That product was not found in your shop." />
++        <p className="center"><Link to="/shop/products" className="btn btn-ghost btn-sm">Back to products</Link></p>
++      </div>
++    )
++  }
++
++  return (
++    <div className="container narrow section">
++      <p className="small"><Link to="/shop/products">← Back to products</Link></p>
++      <h1>{product ? 'Edit product' : 'Add a product'}</h1>
++      <ProductForm
++        initial={product ? productToForm(product) : undefined}
++        submitLabel={product ? 'Save changes' : 'Add product'}
++        onSubmit={async (values) => {
++          if (product) await shopProductsActions.update(product.productId, values)
++          else await shopProductsActions.create(values)
++          navigate('/shop/products')
++        }}
++      />
++    </div>
++  )
++}
+diff --git a/frontend/src/views/pages/shops/ShopProducts.jsx b/frontend/src/views/pages/shops/ShopProducts.jsx
+new file mode 100644
+index 0000000..e75bcf3
+--- /dev/null
++++ b/frontend/src/views/pages/shops/ShopProducts.jsx
+@@ -0,0 +1,80 @@
++import { useState } from 'react'
++import { Link, Navigate } from 'react-router-dom'
++import { useMyShop } from '@/controllers/shopOwner.controller'
++import { useMyProducts, shopProductsActions } from '@/controllers/shopProducts.controller'
++import { PRODUCT_STATUS } from '@/models/product'
++import ProductImage from '@/views/components/ProductImage'
++import { Loader, ErrorBox, Empty } from '@/views/components/State'
++
++export default function ShopProducts() {
++  const shop = useMyShop()
++  if (shop.loading) return <div className="container section"><Loader /></div>
++  if (shop.error) return <div className="container section"><ErrorBox message={shop.error.message} onRetry={shop.reload} /></div>
++  if (!shop.data) return <Navigate to="/shop/register" replace />
++  return <ProductList shop={shop.data} />
++}
++
++function ProductList({ shop }) {
++  const { data: products, loading, error, reload } = useMyProducts()
++  const [busyId, setBusyId] = useState('')
++  const [actionError, setActionError] = useState('')
++
++  const change = async (product, action) => {
++    if (action === 'deactivate' && !window.confirm(`Hide "${product.name}" from customers? You can turn it back on later.`)) return
++    setBusyId(product.productId); setActionError('')
++    try {
++      await (action === 'deactivate' ? shopProductsActions.deactivate(product.productId) : shopProductsActions.reactivate(product))
++      reload()
++    } catch (err) {
++      setActionError(err.message)
++    } finally { setBusyId('') }
++  }
++
++  return (
++    <div className="container section">
++      <div className="row-between">
++        <h1>Products</h1>
++        <Link to="/shop/products/new" className="btn btn-primary">+ Add product</Link>
++      </div>
++      {shop.approvalStatus !== 'APPROVED' && (
++        <p className="note warn">Your shop is {shop.approvalStatus.toLowerCase()}. You can add products now; customers see them once the shop is approved.</p>
++      )}
++      {actionError && <p className="error-text" role="alert">{actionError}</p>}
++
++      {loading && <Loader />}
++      {error && <ErrorBox message={error.message} onRetry={reload} />}
++      {products && products.length === 0 && (
++        <Empty title="No products yet">
++          <p className="muted">Add your first rental item, then set its stock.</p>
++        </Empty>
++      )}
++      {products && products.length > 0 && (
++        <div className="owner-list">
++          {products.map((p) => {
++            const active = p.status === PRODUCT_STATUS.ACTIVE
++            return (
++              <article key={p.productId} className={`panel owner-product${active ? '' : ' is-inactive'}`}>
++                <div className="owner-thumb"><ProductImage product={p} /></div>
++                <div className="owner-product-main">
++                  <h3>{p.name}</h3>
++                  <p className="muted small">
++                    <span className="chip chip-sm">{p.category}</span>{' '}
++                    <span className={`chip chip-sm ${active ? '' : 'chip-off'}`}>{active ? 'Active' : 'Inactive (hidden)'}</span>
++                  </p>
++                  <p className="small">₹{p.rentalPricePerDay} / day · deposit ₹{p.securityDeposit}</p>
++                  <p className="muted small">Sizes: {p.sizes.join(', ')}</p>
++                </div>
++                <div className="actions owner-product-actions">
++                  <Link to={`/shop/products/${encodeURIComponent(p.productId)}/edit`} className="btn btn-ghost btn-sm">Edit</Link>
++                  <button className="btn btn-ghost btn-sm" disabled={busyId === p.productId} onClick={() => change(p, active ? 'deactivate' : 'reactivate')}>
++                    {active ? 'Deactivate' : 'Reactivate'}
++                  </button>
++                </div>
++              </article>
++            )
++          })}
++        </div>
++      )}
++    </div>
++  )
++}
+diff --git a/frontend/src/views/pages/shops/ShopStock.jsx b/frontend/src/views/pages/shops/ShopStock.jsx
+new file mode 100644
+index 0000000..3a0b61b
+--- /dev/null
++++ b/frontend/src/views/pages/shops/ShopStock.jsx
+@@ -0,0 +1,164 @@
++import { useState } from 'react'
++import { Link, Navigate } from 'react-router-dom'
++import { useMyShop } from '@/controllers/shopOwner.controller'
++import { useMyProducts, useStock, shopProductsActions } from '@/controllers/shopProducts.controller'
++import { addDays, dateRange, parseQuantity, quantityProblem, rangeProblem, toISODate, MAX_STOCK_DAYS } from '@/models/stock'
++import { Loader, ErrorBox, Empty } from '@/views/components/State'
++
++export default function ShopStock() {
++  const shop = useMyShop()
++  const products = useMyProducts(!!shop.data)
++  if (shop.loading || (shop.data && products.loading)) return <div className="container section"><Loader /></div>
++  if (shop.error) return <div className="container section"><ErrorBox message={shop.error.message} onRetry={shop.reload} /></div>
++  if (!shop.data) return <Navigate to="/shop/register" replace />
++  if (products.error) return <div className="container section"><ErrorBox message={products.error.message} onRetry={products.reload} /></div>
++  if (!products.data.length) {
++    return (
++      <div className="container section">
++        <h1>Stock</h1>
++        <Empty title="Add a product first">
++          <p className="muted">Stock is set for each product and size.</p>
++          <Link to="/shop/products/new" className="btn btn-primary">Add a product</Link>
++        </Empty>
++      </div>
++    )
++  }
++  return <StockManager products={products.data} />
++}
++
++function StockManager({ products }) {
++  const today = toISODate(new Date())
++  const [productId, setProductId] = useState(products[0].productId)
++  const [size, setSize] = useState('')
++  const [from, setFrom] = useState(today)
++  const [to, setTo] = useState(addDays(today, 13))
++
++  const product = products.find((p) => p.productId === productId) || products[0]
++  const chosenSize = product.sizes.includes(size) ? size : product.sizes[0]
++  const problem = rangeProblem(from, to)
++  const stock = useStock({ productId: product.productId, size: chosenSize, from, to }, !problem)
++
++  return (
++    <div className="container section">
++      <h1>Stock</h1>
++      <p className="muted">Choose a product, size and dates. Then set how many you own, or take damaged items out of stock.</p>
++
++      <section className="panel">
++        <div className="form-grid">
++          <label>Product
++            <select value={product.productId} onChange={(e) => setProductId(e.target.value)}>
++              {products.map((p) => <option key={p.productId} value={p.productId}>{p.name}{p.status === 'INACTIVE' ? ' (inactive)' : ''}</option>)}
++            </select>
++          </label>
++          <label>Size
++            <select value={chosenSize} onChange={(e) => setSize(e.target.value)}>
++              {product.sizes.map((s) => <option key={s}>{s}</option>)}
++            </select>
++          </label>
++          <label>From
++            <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
++          </label>
++          <label>To
++            <input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
++          </label>
++        </div>
++        {problem && <p className="error-text" role="alert">{problem}</p>}
++        <p className="note">Up to {MAX_STOCK_DAYS} days at a time.</p>
++      </section>
++
++      <div className="stock-actions">
++        <QuantityAction
++          title="Set stock"
++          help="Sets the total number you own on every date in the range. Items already reserved or rented stay as they are."
++          button="Save stock"
++          min={0}
++          disabled={!!problem}
++          run={(quantity) => shopProductsActions.setStock({ productId: product.productId, size: chosenSize, from, to, quantity })}
++          done={(r) => `Saved ${r.totalQuantity} in stock for ${r.days} day(s).`}
++          onDone={stock.reload}
++        />
++        <QuantityAction
++          title="Mark damaged or unavailable"
++          help="Takes this many items out of stock on every date in the range. You cannot remove items that are already reserved or rented."
++          button="Remove from stock"
++          min={1}
++          disabled={!!problem}
++          run={(quantity) => shopProductsActions.markDamaged({ productId: product.productId, size: chosenSize, from, to, quantity })}
++          done={(r) => `Removed ${r.removed} from stock for ${r.days} day(s).`}
++          onDone={stock.reload}
++        />
++      </div>
++
++      <StockTable problem={problem} from={from} to={to} stock={stock} />
++    </div>
++  )
++}
++
++function QuantityAction({ title, help, button, min, disabled, run, done, onDone }) {
++  const [text, setText] = useState('')
++  const [busy, setBusy] = useState(false)
++  const [error, setError] = useState('')
++  const [message, setMessage] = useState('')
++
++  const submit = async (e) => {
++    e.preventDefault()
++    setMessage(''); setError('')
++    const quantity = parseQuantity(text)
++    const bad = quantityProblem(quantity, min)
++    if (bad) return setError(bad)
++    setBusy(true)
++    try {
++      setMessage(done(await run(quantity)))
++      onDone()
++    } catch (err) {
++      setError(err.message)
++    } finally { setBusy(false) }
++  }
++
++  return (
++    <form className="panel" onSubmit={submit} noValidate>
++      <h2>{title}</h2>
++      <p className="note">{help}</p>
++      <label>Quantity
++        <input type="number" min={min} step="1" inputMode="numeric" value={text} onChange={(e) => setText(e.target.value)} />
++      </label>
++      {error && <p className="error-text" role="alert">{error}</p>}
++      {message && <p className="success-text" role="status">{message}</p>}
++      <button className="btn btn-primary" disabled={busy || disabled}>{busy ? 'Saving…' : button}</button>
++    </form>
++  )
++}
++
++function StockTable({ problem, from, to, stock }) {
++  if (problem) return null
++  if (stock.loading) return <div className="panel"><Loader label="Loading stock…" /></div>
++  if (stock.error) return <div className="panel"><ErrorBox message={stock.error.message} onRetry={stock.reload} /></div>
++
++  const byDate = new Map(stock.data.items.map((r) => [r.rentalDate, r]))
++  const dates = dateRange(from, to)
++  const setCount = dates.filter((d) => byDate.has(d)).length
++
++  return (
++    <section className="panel">
++      <h2>Current stock</h2>
++      <p className="note">{setCount} of {dates.length} date(s) have stock set.</p>
++      <div className="stock-scroll">
++        <table className="stock-table">
++          <thead>
++            <tr><th>Date</th><th>Total</th><th>Reserved</th><th>Rented</th><th>Available</th></tr>
++          </thead>
++          <tbody>
++            {dates.map((d) => {
++              const r = byDate.get(d)
++              return r ? (
++                <tr key={d}><td>{d}</td><td>{r.totalQuantity}</td><td>{r.reservedQuantity}</td><td>{r.rentedQuantity}</td><td><strong>{r.availableQuantity}</strong></td></tr>
++              ) : (
++                <tr key={d} className="stock-unset"><td>{d}</td><td colSpan={4}>Not set</td></tr>
++              )
++            })}
++          </tbody>
++        </table>
++      </div>
++    </section>
++  )
++}

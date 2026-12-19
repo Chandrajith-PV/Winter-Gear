@@ -240,3 +240,32 @@ label { display: grid; gap: 5px; font-size: .85rem; font-weight: 500; color: var
 .dash-link { display: grid; gap: 2px; text-decoration: none; color: var(--ink); transition: border-color .15s; }
 .dash-link:hover { border-color: var(--saffron); }
 @media (max-width: 800px) { .dash-grid { grid-template-columns: 1fr; } }
+
+/* ---- shop products and stock ---- */
+textarea { font: inherit; color: var(--ink); background: var(--surface); border: 1.5px solid var(--line); border-radius: 10px; padding: 10px 12px; width: 100%; resize: vertical; }
+textarea:focus-visible { outline: 2px solid var(--glacier); outline-offset: 2px; }
+.success-text { color: #17532f; font-size: .88rem; margin: 4px 0 10px; }
+.owner-list { display: grid; gap: 0; }
+.owner-product { display: grid; grid-template-columns: 110px 1fr auto; gap: 16px; align-items: center; }
+.owner-product.is-inactive { opacity: .75; }
+.owner-thumb { width: 110px; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); }
+.owner-thumb .pimg.placeholder { font-size: 2rem; }
+.owner-product-main h3 { margin-bottom: 4px; }
+.owner-product-main p { margin: 2px 0; }
+.chip-off { background: #fdeceb; color: #7a1a15; }
+.owner-product-actions { justify-content: flex-end; }
+.stock-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: start; }
+.stock-actions .panel { display: grid; gap: 10px; }
+.stock-actions .panel h2 { margin-bottom: 0; }
+.stock-actions .panel .btn { justify-self: start; }
+.stock-scroll { max-height: 380px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
+.stock-table { width: 100%; border-collapse: collapse; font-size: .92rem; }
+.stock-table th, .stock-table td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.stock-table th { position: sticky; top: 0; background: var(--ice); color: var(--ink-soft); font-weight: 600; }
+.stock-unset td { color: var(--muted); }
+@media (max-width: 700px) {
+  .owner-product { grid-template-columns: 80px 1fr; }
+  .owner-thumb { width: 80px; }
+  .owner-product-actions { grid-column: 1 / -1; justify-content: flex-start; }
+  .stock-actions { grid-template-columns: 1fr; }
+}
