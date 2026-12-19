@@ -102,7 +102,9 @@ Resources:
     Properties:
       StageName: !Ref Stage
       CorsConfiguration:
-        AllowOrigins: [http://localhost:5173, !Ref FrontendOrigin]
+        # FrontendOrigin defaults to http://localhost:5173, so local dev is covered.
+        # Listing localhost separately would create a duplicate entry.
+        AllowOrigins: [!Ref FrontendOrigin]
         AllowHeaders: [Content-Type, Authorization]
         AllowMethods: [GET, POST, PUT, PATCH, DELETE, OPTIONS]
       Auth:
@@ -219,121 +221,6 @@ Resources:
           Properties: { ApiId: !Ref HttpApi, Method: POST, Path: /uploads/presign, Auth: { Authorizer: CognitoJwt } }
 
   # ------------------------------------------------------------------
-  # Shop owner: products and stock. Every function is SHOP_OWNER only (checked in
-  # the controller) and finds the shop through the Shop table's OwnerIndex, so each
-  # one gets read access to ShopTable plus only the actions it needs elsewhere.
-  # NOTE: /shops/mine/products is a fixed path and does not clash with /shops/{shopId}
-  # ------------------------------------------------------------------
-  ListMyProductsFunction:
-    Type: AWS::Serverless::Function
-    Properties:
-      Handler: controllers/ownerProduct.controller.listMine
-      Policies:
-        - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
-        - DynamoDBReadPolicy: { TableName: !Ref ProductsTable }
-      Events:
-        Api:
-          Type: HttpApi
-          Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /shops/mine/products, Auth: { Authorizer: CognitoJwt } }
-
-  CreateProductFunction:
-    Type: AWS::Serverless::Function
-    Properties:
-      Handler: controllers/ownerProduct.controller.create
-      Policies:
-        - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
-        - Statement:
-            - Effect: Allow
-              Action: dynamodb:PutItem
-              Resource: !GetAtt ProductsTable.Arn
-      Events:
-        Api:
-          Type: HttpApi
-          Properties: { ApiId: !Ref HttpApi, Method: POST, Path: /products, Auth: { Authorizer: CognitoJwt } }
-
-  UpdateProductFunction:
-    Type: AWS::Serverless::Function
-    Properties:
-      Handler: controllers/ownerProduct.controller.update
-      Policies:
-        - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
-        - Statement:
-            - Effect: Allow
-              Action: [dynamodb:GetItem, dynamodb:UpdateItem]
-              Resource: !GetAtt ProductsTable.Arn
-      Events:
-        Api:
-          Type: HttpApi
-          Properties: { ApiId: !Ref HttpApi, Method: PUT, Path: '/products/{productId}', Auth: { Authorizer: CognitoJwt } }
-
-  DeleteProductFunction:
-    Type: AWS::Serverless::Function
-    Properties:
-      Handler: controllers/ownerProduct.controller.remove
-      Policies:
-        - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
-        - Statement:
-            - Effect: Allow
-              Action: [dynamodb:GetItem, dynamodb:UpdateItem]
-              Resource: !GetAtt ProductsTable.Arn
-      Events:
-        Api:
-          Type: HttpApi
-          Properties: { ApiId: !Ref HttpApi, Method: DELETE, Path: '/products/{productId}', Auth: { Authorizer: CognitoJwt } }
-
-  SetStockFunction:
-    Type: AWS::Serverless::Function
-    Properties:
-      Handler: controllers/inventory.controller.set
-      Policies:
-        - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
-        - Statement:
-            - Effect: Allow
-              Action: dynamodb:GetItem
-              Resource: !GetAtt ProductsTable.Arn
-            - Effect: Allow
-              Action: [dynamodb:Query, dynamodb:BatchWriteItem]
-              Resource: !GetAtt InventoryTable.Arn
-      Events:
-        Api:
-          Type: HttpApi
-          Properties: { ApiId: !Ref HttpApi, Method: PUT, Path: /stock, Auth: { Authorizer: CognitoJwt } }
-
-  GetStockFunction:
-    Type: AWS::Serverless::Function
-    Properties:
-      Handler: controllers/inventory.controller.get
-      Policies:
-        - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
-        - Statement:
-            - Effect: Allow
-              Action: dynamodb:GetItem
-              Resource: !GetAtt ProductsTable.Arn
-        - DynamoDBReadPolicy: { TableName: !Ref InventoryTable }
-      Events:
-        Api:
-          Type: HttpApi
-          Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /stock, Auth: { Authorizer: CognitoJwt } }
-
-  MarkStockDamagedFunction:
-    Type: AWS::Serverless::Function
-    Properties:
-      Handler: controllers/inventory.controller.damaged
-      Policies:
-        - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
-        - Statement:
-            - Effect: Allow
-              Action: dynamodb:GetItem
-              Resource: !GetAtt ProductsTable.Arn
-            - Effect: Allow
-              Action: [dynamodb:Query, dynamodb:BatchWriteItem]
-              Resource: !GetAtt InventoryTable.Arn
-      Events:
-        Api:
-          Type: HttpApi
-          Properties: { ApiId: !Ref HttpApi, Method: POST, Path: /stock/damaged, Auth: { Authorizer: CognitoJwt } }
-
-  # ------------------------------------------------------------------
   # Image storage (S3). Images are public catalog photos, so only the
   # shop/ and product/ prefixes are readable by everyone. Uploads happen
   # through short-lived presigned URLs only.
@@ -349,7 +236,9 @@ Resources:
         RestrictPublicBuckets: false
       CorsConfiguration:
         CorsRules:
-          - AllowedOrigins: [http://localhost:5173, !Ref FrontendOrigin]
+          # FrontendOrigin defaults to http://localhost:5173, so local dev is covered.
+          # Listing localhost separately would create a duplicate entry, which CloudFormation rejects.
+          - AllowedOrigins: [!Ref FrontendOrigin]
             AllowedMethods: [PUT, GET]
             AllowedHeaders: ['*']
             MaxAge: 3000
