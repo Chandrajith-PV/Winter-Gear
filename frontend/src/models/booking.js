@@ -29,3 +29,19 @@ export function validateBookingRange(startDate, endDate, now = new Date()) {
 }
 
 export const isCompleteBookingLine = (item) => Boolean(item?.productId && typeof item.size === 'string' && item.size.trim() && Number.isInteger(item.quantity) && item.quantity >= 1 && item.quantity <= MAX_QUANTITY && !validateBookingRange(item.startDate, item.endDate))
+
+export const BOOKING_STATUS_LABEL = {
+  PENDING: 'Waiting for payment', CONFIRMED: 'Confirmed', READY: 'Ready for pickup',
+  COLLECTED: 'Collected', RETURNED: 'Returned', CANCELLED: 'Cancelled',
+}
+export const PAYMENT_STATUS_LABEL = { PENDING: 'Not paid', PAID: 'Paid', FAILED: 'Payment failed', REFUNDED: 'Refunded' }
+export const bookingStatusLabel = (status) => BOOKING_STATUS_LABEL[status] || status
+export const paymentStatusLabel = (status) => PAYMENT_STATUS_LABEL[status] || status
+
+/** An order can be cancelled only while nothing has been paid and it is still pending. */
+export const canCancelOrder = (order) => order?.orderStatus === 'PENDING' && order?.paymentStatus === 'PENDING'
+
+/** Whole seconds left on the 15 minute hold (0 once it has run out). */
+export const secondsLeft = (order, now = Date.now()) => Math.max(0, Math.floor((Date.parse(order?.reservationExpiresAt) - now) / 1000) || 0)
+
+export const formatCountdown = (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`

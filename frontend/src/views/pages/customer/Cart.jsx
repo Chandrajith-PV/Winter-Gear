@@ -1,7 +1,8 @@
+import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useCart } from '@/controllers/CartContext'
 import { bookingItems } from '@/models/booking'
-import { useAvailability } from '@/controllers/booking.controller'
+import { useAvailability, createOrder } from '@/controllers/booking.controller'
 import DateRangePicker from '@/views/components/DateRangePicker'
 import AvailabilityBadge from '@/views/components/AvailabilityBadge'
 import { useAuth } from '@/controllers/AuthContext'
@@ -12,6 +13,8 @@ export default function Cart() {
   const { isAuthenticated } = useAuth()
   const navigate = useNavigate()
   const availability = useAvailability(bookingItems(cart.items))
+  const [reserving, setReserving] = useState(false)
+  const [reserveError, setReserveError] = useState('')
   const availabilityBlocked = availability.loading || !availability.data || availability.data.items.some((item) => !item.available)
 
   if (cart.items.length === 0) {
@@ -25,7 +28,19 @@ export default function Cart() {
     )
   }
 
-  const checkout = () => navigate(isAuthenticated ? '/checkout' : '/login', { state: { from: '/checkout' } })
+  const reserve = async () => {
+    if (!isAuthenticated) { navigate('/login', { state: { from: '/cart' } }); return }
+    setReserving(true); setReserveError('')
+    try {
+      const { order } = await createOrder(bookingItems(cart.items))
+      cart.clear()
+      navigate(`/orders/${order.orderId}`)
+    } catch (e) {
+      setReserveError(e.message) // 409: keep the cart so the customer can change dates or quantity
+    } finally {
+      setReserving(false)
+    }
+  }
 
   return (
     <div className="container section">
@@ -77,9 +92,10 @@ export default function Cart() {
             <div className="total"><dt>Total payable</dt><dd>₹{cart.totalAmount}</dd></div>
           </dl>
           <p className="note">{cart.byShop.length} shop{cart.byShop.length === 1 ? '' : 's'} → {cart.byShop.length} separate booking{cart.byShop.length === 1 ? '' : 's'} under one order.</p>
-          <button className="btn btn-accent btn-block" disabled={cart.hasInvalidDates || availabilityBlocked || Boolean(availability.error)} onClick={checkout}>
-            {isAuthenticated ? 'Proceed to checkout' : 'Log in to checkout'}
+          <button className="btn btn-accent btn-block" disabled={reserving || cart.hasInvalidDates || availabilityBlocked || Boolean(availability.error)} onClick={reserve}>
+            {reserving ? 'Reserving…' : isAuthenticated ? 'Reserve and continue' : 'Log in to reserve'}
           </button>
+          {reserveError && <p className="error-text" role="alert">{reserveError}</p>}
           <button className="link-btn center" onClick={cart.clear}>Clear cart</button>
         </aside>
       </div>
