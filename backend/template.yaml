@@ -221,6 +221,99 @@ Resources:
           Properties: { ApiId: !Ref HttpApi, Method: POST, Path: /uploads/presign, Auth: { Authorizer: CognitoJwt } }
 
   # ------------------------------------------------------------------
+  # Part 2B: shop owner products and stock (all SHOP_OWNER only; the role
+  # check happens inside the controller via requireRole)
+  # ------------------------------------------------------------------
+  ListMyProductsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/ownerProduct.controller.listMine
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref ProductsTable }
+        - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /shops/mine/products, Auth: { Authorizer: CognitoJwt } }
+
+  CreateProductFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/ownerProduct.controller.create
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref ProductsTable }
+        - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Method: POST, Path: /products, Auth: { Authorizer: CognitoJwt } }
+
+  UpdateProductFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/ownerProduct.controller.update
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref ProductsTable }
+        - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Method: PUT, Path: '/products/{productId}', Auth: { Authorizer: CognitoJwt } }
+
+  DeleteProductFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/ownerProduct.controller.remove
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref ProductsTable }
+        - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Method: DELETE, Path: '/products/{productId}', Auth: { Authorizer: CognitoJwt } }
+
+  SetStockFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/inventory.controller.set
+      Timeout: 20
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref ProductsTable }
+        - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref InventoryTable }
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Method: PUT, Path: /stock, Auth: { Authorizer: CognitoJwt } }
+
+  GetStockFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/inventory.controller.get
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref ProductsTable }
+        - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
+        - DynamoDBReadPolicy: { TableName: !Ref InventoryTable }
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /stock, Auth: { Authorizer: CognitoJwt } }
+
+  MarkDamagedFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/inventory.controller.damaged
+      Timeout: 20
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref ProductsTable }
+        - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref InventoryTable }
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Method: POST, Path: /stock/damaged, Auth: { Authorizer: CognitoJwt } }
+
+  # ------------------------------------------------------------------
   # Image storage (S3). Images are public catalog photos, so only the
   # shop/ and product/ prefixes are readable by everyone. Uploads happen
   # through short-lived presigned URLs only.
