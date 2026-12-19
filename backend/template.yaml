@@ -29,6 +29,7 @@ Globals:
         TABLE_SHOP_BOOKINGS: !Ref ShopBookingsTable
         TABLE_PAYMENTS: !Ref PaymentsTable
         TABLE_REVIEWS: !Ref ReviewsTable
+        UPLOADS_BUCKET: !Ref UploadsBucket
 
 Resources:
   # ------------------------------------------------------------------
@@ -163,6 +164,95 @@ Resources:
             Method: GET
             Path: /me
             Auth: { Authorizer: CognitoJwt }
+
+  RegisterShopFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/shopOwner.controller.register
+      Environment:
+        Variables:
+          USER_POOL_ID: !Ref UserPool # set here (not in Globals) to avoid a circular dependency with the pool's trigger
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref ShopTable }
+        - Statement:
+            - Effect: Allow
+              Action: cognito-idp:AdminAddUserToGroup
+              Resource: !GetAtt UserPool.Arn
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Method: POST, Path: /shops, Auth: { Authorizer: CognitoJwt } }
+
+  # NOTE: /shops/mine is a fixed path, so API Gateway prefers it over /shops/{shopId}
+  MyShopFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/shopOwner.controller.mine
+      Policies: [DynamoDBReadPolicy: { TableName: !Ref ShopTable }]
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /shops/mine, Auth: { Authorizer: CognitoJwt } }
+
+  UpdateMyShopFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/shopOwner.controller.update
+      Policies: [DynamoDBCrudPolicy: { TableName: !Ref ShopTable }]
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Method: PUT, Path: /shops/mine, Auth: { Authorizer: CognitoJwt } }
+
+  PresignUploadFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/upload.controller.presign
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource: !Sub ${UploadsBucket.Arn}/*
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Method: POST, Path: /uploads/presign, Auth: { Authorizer: CognitoJwt } }
+
+  # ------------------------------------------------------------------
+  # Image storage (S3). Images are public catalog photos, so only the
+  # shop/ and product/ prefixes are readable by everyone. Uploads happen
+  # through short-lived presigned URLs only.
+  # ------------------------------------------------------------------
+  UploadsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub wintergear-${Stage}-uploads-${AWS::AccountId}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: false
+        RestrictPublicBuckets: false
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins: [http://localhost:5173, !Ref FrontendOrigin]
+            AllowedMethods: [PUT, GET]
+            AllowedHeaders: ['*']
+            MaxAge: 3000
+
+  UploadsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref UploadsBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: PublicReadCatalogImages
+            Effect: Allow
+            Principal: '*'
+            Action: s3:GetObject
+            Resource:
+              - !Sub ${UploadsBucket.Arn}/shop/*
+              - !Sub ${UploadsBucket.Arn}/product/*
 
   # ------------------------------------------------------------------
   # DynamoDB tables (proposal section 7). On-demand billing = no idle cost.
@@ -320,5 +410,8 @@ Outputs:
   UserPoolClientId:
     Description: VITE_COGNITO_CLIENT_ID
     Value: !Ref UserPoolClient
+  UploadsBucketName:
+    Description: S3 bucket for shop and product images
+    Value: !Ref UploadsBucket
   Region:
     Value: !Ref AWS::Region

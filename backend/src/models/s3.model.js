@@ -1,0 +1,14 @@
+const { S3Client, PutObjectCommand } = require('@aws-sdk/client-s3')
+const { getSignedUrl } = require('@aws-sdk/s3-request-presigner')
+
+const s3 = new S3Client({})
+const bucket = () => process.env.UPLOADS_BUCKET
+const region = () => process.env.AWS_REGION
+
+module.exports = {
+  /** Short-lived URL the browser can PUT a file to directly (the file never goes through Lambda). */
+  createUploadUrl: (Key, ContentType) =>
+    getSignedUrl(s3, new PutObjectCommand({ Bucket: bucket(), Key, ContentType }), { expiresIn: 300 }),
+  publicUrl: (key) => `https://${bucket()}.s3.${region()}.amazonaws.com/${key}`,
+  publicUrlPrefix: () => (bucket() ? `https://${bucket()}.s3.` : null),
+}
