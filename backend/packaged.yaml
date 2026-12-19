@@ -127,7 +127,7 @@ Resources:
           Action: cognito-idp:AdminAddUserToGroup
           Resource:
             Fn::Sub: arn:aws:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/*
-      CodeUri: s3://wintergear-deploy-415600258283/41c80969d7171845dbdb6edf892e9677
+      CodeUri: s3://wintergear-deploy-415600258283/39d0d0f2dab36242faea89ebfdc10bd2
     Metadata:
       SamResourceId: PostConfirmationFunction
   PostConfirmationPermission:
@@ -186,7 +186,7 @@ Resources:
               Ref: HttpApi
             Method: GET
             Path: /shops
-      CodeUri: s3://wintergear-deploy-415600258283/41c80969d7171845dbdb6edf892e9677
+      CodeUri: s3://wintergear-deploy-415600258283/39d0d0f2dab36242faea89ebfdc10bd2
     Metadata:
       SamResourceId: ListShopsFunction
   GetShopFunction:
@@ -205,7 +205,7 @@ Resources:
               Ref: HttpApi
             Method: GET
             Path: /shops/{shopId}
-      CodeUri: s3://wintergear-deploy-415600258283/41c80969d7171845dbdb6edf892e9677
+      CodeUri: s3://wintergear-deploy-415600258283/39d0d0f2dab36242faea89ebfdc10bd2
     Metadata:
       SamResourceId: GetShopFunction
   ListProductsFunction:
@@ -227,7 +227,7 @@ Resources:
               Ref: HttpApi
             Method: GET
             Path: /products
-      CodeUri: s3://wintergear-deploy-415600258283/41c80969d7171845dbdb6edf892e9677
+      CodeUri: s3://wintergear-deploy-415600258283/39d0d0f2dab36242faea89ebfdc10bd2
     Metadata:
       SamResourceId: ListProductsFunction
   GetProductFunction:
@@ -246,7 +246,7 @@ Resources:
               Ref: HttpApi
             Method: GET
             Path: /products/{productId}
-      CodeUri: s3://wintergear-deploy-415600258283/41c80969d7171845dbdb6edf892e9677
+      CodeUri: s3://wintergear-deploy-415600258283/39d0d0f2dab36242faea89ebfdc10bd2
     Metadata:
       SamResourceId: GetProductFunction
   MeFunction:
@@ -263,7 +263,7 @@ Resources:
             Path: /me
             Auth:
               Authorizer: CognitoJwt
-      CodeUri: s3://wintergear-deploy-415600258283/41c80969d7171845dbdb6edf892e9677
+      CodeUri: s3://wintergear-deploy-415600258283/39d0d0f2dab36242faea89ebfdc10bd2
     Metadata:
       SamResourceId: MeFunction
   RegisterShopFunction:
@@ -295,7 +295,7 @@ Resources:
             Path: /shops
             Auth:
               Authorizer: CognitoJwt
-      CodeUri: s3://wintergear-deploy-415600258283/41c80969d7171845dbdb6edf892e9677
+      CodeUri: s3://wintergear-deploy-415600258283/39d0d0f2dab36242faea89ebfdc10bd2
     Metadata:
       SamResourceId: RegisterShopFunction
   MyShopFunction:
@@ -316,7 +316,7 @@ Resources:
             Path: /shops/mine
             Auth:
               Authorizer: CognitoJwt
-      CodeUri: s3://wintergear-deploy-415600258283/41c80969d7171845dbdb6edf892e9677
+      CodeUri: s3://wintergear-deploy-415600258283/39d0d0f2dab36242faea89ebfdc10bd2
     Metadata:
       SamResourceId: MyShopFunction
   UpdateMyShopFunction:
@@ -337,7 +337,7 @@ Resources:
             Path: /shops/mine
             Auth:
               Authorizer: CognitoJwt
-      CodeUri: s3://wintergear-deploy-415600258283/41c80969d7171845dbdb6edf892e9677
+      CodeUri: s3://wintergear-deploy-415600258283/39d0d0f2dab36242faea89ebfdc10bd2
     Metadata:
       SamResourceId: UpdateMyShopFunction
   PresignUploadFunction:
@@ -360,9 +360,188 @@ Resources:
             Path: /uploads/presign
             Auth:
               Authorizer: CognitoJwt
-      CodeUri: s3://wintergear-deploy-415600258283/41c80969d7171845dbdb6edf892e9677
+      CodeUri: s3://wintergear-deploy-415600258283/39d0d0f2dab36242faea89ebfdc10bd2
     Metadata:
       SamResourceId: PresignUploadFunction
+  ListMyProductsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/ownerProduct.controller.listMine
+      Policies:
+      - DynamoDBReadPolicy:
+          TableName:
+            Ref: ProductsTable
+      - DynamoDBReadPolicy:
+          TableName:
+            Ref: ShopTable
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId:
+              Ref: HttpApi
+            Method: GET
+            Path: /shops/mine/products
+            Auth:
+              Authorizer: CognitoJwt
+      CodeUri: s3://wintergear-deploy-415600258283/39d0d0f2dab36242faea89ebfdc10bd2
+    Metadata:
+      SamResourceId: ListMyProductsFunction
+  CreateProductFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/ownerProduct.controller.create
+      Policies:
+      - DynamoDBCrudPolicy:
+          TableName:
+            Ref: ProductsTable
+      - DynamoDBReadPolicy:
+          TableName:
+            Ref: ShopTable
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId:
+              Ref: HttpApi
+            Method: POST
+            Path: /products
+            Auth:
+              Authorizer: CognitoJwt
+      CodeUri: s3://wintergear-deploy-415600258283/39d0d0f2dab36242faea89ebfdc10bd2
+    Metadata:
+      SamResourceId: CreateProductFunction
+  UpdateProductFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/ownerProduct.controller.update
+      Policies:
+      - DynamoDBCrudPolicy:
+          TableName:
+            Ref: ProductsTable
+      - DynamoDBReadPolicy:
+          TableName:
+            Ref: ShopTable
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId:
+              Ref: HttpApi
+            Method: PUT
+            Path: /products/{productId}
+            Auth:
+              Authorizer: CognitoJwt
+      CodeUri: s3://wintergear-deploy-415600258283/39d0d0f2dab36242faea89ebfdc10bd2
+    Metadata:
+      SamResourceId: UpdateProductFunction
+  DeleteProductFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/ownerProduct.controller.remove
+      Policies:
+      - DynamoDBCrudPolicy:
+          TableName:
+            Ref: ProductsTable
+      - DynamoDBReadPolicy:
+          TableName:
+            Ref: ShopTable
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId:
+              Ref: HttpApi
+            Method: DELETE
+            Path: /products/{productId}
+            Auth:
+              Authorizer: CognitoJwt
+      CodeUri: s3://wintergear-deploy-415600258283/39d0d0f2dab36242faea89ebfdc10bd2
+    Metadata:
+      SamResourceId: DeleteProductFunction
+  SetStockFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/inventory.controller.set
+      Timeout: 20
+      Policies:
+      - DynamoDBReadPolicy:
+          TableName:
+            Ref: ProductsTable
+      - DynamoDBReadPolicy:
+          TableName:
+            Ref: ShopTable
+      - DynamoDBCrudPolicy:
+          TableName:
+            Ref: InventoryTable
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId:
+              Ref: HttpApi
+            Method: PUT
+            Path: /stock
+            Auth:
+              Authorizer: CognitoJwt
+      CodeUri: s3://wintergear-deploy-415600258283/39d0d0f2dab36242faea89ebfdc10bd2
+    Metadata:
+      SamResourceId: SetStockFunction
+  GetStockFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/inventory.controller.get
+      Policies:
+      - DynamoDBReadPolicy:
+          TableName:
+            Ref: ProductsTable
+      - DynamoDBReadPolicy:
+          TableName:
+            Ref: ShopTable
+      - DynamoDBReadPolicy:
+          TableName:
+            Ref: InventoryTable
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId:
+              Ref: HttpApi
+            Method: GET
+            Path: /stock
+            Auth:
+              Authorizer: CognitoJwt
+      CodeUri: s3://wintergear-deploy-415600258283/39d0d0f2dab36242faea89ebfdc10bd2
+    Metadata:
+      SamResourceId: GetStockFunction
+  MarkDamagedFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/inventory.controller.damaged
+      Timeout: 20
+      Policies:
+      - DynamoDBReadPolicy:
+          TableName:
+            Ref: ProductsTable
+      - DynamoDBReadPolicy:
+          TableName:
+            Ref: ShopTable
+      - DynamoDBCrudPolicy:
+          TableName:
+            Ref: InventoryTable
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId:
+              Ref: HttpApi
+            Method: POST
+            Path: /stock/damaged
+            Auth:
+              Authorizer: CognitoJwt
+      CodeUri: s3://wintergear-deploy-415600258283/39d0d0f2dab36242faea89ebfdc10bd2
+    Metadata:
+      SamResourceId: MarkDamagedFunction
   UploadsBucket:
     Type: AWS::S3::Bucket
     Properties:
