@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { bookingService } from '@/services/booking.service'
+import { useAsync } from '@/controllers/useAsync'
 import { isCompleteBookingLine } from '@/models/booking'
 
 export function useAvailability(items) {
@@ -22,3 +23,8 @@ export function useAvailability(items) {
   }, [signature])
   return state
 }
+
+export const useOrder = (orderId) => useAsync(() => bookingService.getOrder(orderId), [orderId])
+export const useMyBookings = () => useAsync(() => bookingService.myBookings(), [])
+export const createOrder = (items) => bookingService.createOrder(items)
+export const cancelOrder = (orderId) => bookingService.cancelOrder(orderId)

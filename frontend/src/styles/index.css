@@ -278,3 +278,13 @@ textarea:focus-visible { outline: 2px solid var(--glacier); outline-offset: 2px;
 @media (max-width: 560px) { .date-range-picker { grid-template-columns: 1fr; } }
 .form-grid > .date-range-picker { grid-column: 1 / -1; }
 .cart-controls { grid-template-columns: 80px minmax(0, 1fr); }
+
+/* ---- Part 3B orders and bookings ---- */
+.container.narrow-wide { max-width: 820px; }
+.booking-card h3 { margin: 0; }
+.booking-items { list-style: none; margin: 10px 0; padding: 0; display: grid; gap: 6px; }
+.hold-timer { margin: 12px 0 0; padding: 10px 14px; border-radius: 10px; background: #fdf3e0; color: var(--saffron-dark); }
+.order-actions { margin: 14px 0 6px; flex-wrap: wrap; gap: 10px; }
+.status-pending { background: #fdf3e0; color: var(--saffron-dark); }
+.status-confirmed, .status-ready, .status-collected, .status-returned { background: #e3f4e8; color: #17532f; }
+.status-cancelled { background: #fdeceb; color: #7a1a15; }

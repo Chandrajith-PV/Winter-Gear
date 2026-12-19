@@ -325,6 +325,75 @@ Resources:
           Properties: { ApiId: !Ref HttpApi, Method: POST, Path: /stock/damaged, Auth: { Authorizer: CognitoJwt } }
 
   # ------------------------------------------------------------------
+  # Part 3B: orders and bookings (any logged-in user; each function only
+  # sees its own customer's records - checked in the service layer).
+  # ------------------------------------------------------------------
+  CreateOrderFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/order.create
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref ProductsTable }
+        - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:UpdateItem
+              Resource: !GetAtt InventoryTable.Arn
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:PutItem
+              Resource:
+                - !GetAtt OrdersTable.Arn
+                - !GetAtt ShopBookingsTable.Arn
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Method: POST, Path: /orders, Auth: { Authorizer: CognitoJwt } }
+
+  GetOrderFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/order.get
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref OrdersTable }
+        - DynamoDBReadPolicy: { TableName: !Ref ShopBookingsTable }
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Method: GET, Path: '/orders/{orderId}', Auth: { Authorizer: CognitoJwt } }
+
+  CancelOrderFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/order.cancel
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref OrdersTable }
+        - DynamoDBReadPolicy: { TableName: !Ref ShopBookingsTable }
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:UpdateItem
+              Resource:
+                - !GetAtt InventoryTable.Arn
+                - !GetAtt OrdersTable.Arn
+                - !GetAtt ShopBookingsTable.Arn
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Method: POST, Path: '/orders/{orderId}/cancel', Auth: { Authorizer: CognitoJwt } }
+
+  MyBookingsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/booking.mine
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref OrdersTable }
+        - DynamoDBReadPolicy: { TableName: !Ref ShopBookingsTable }
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /bookings/mine, Auth: { Authorizer: CognitoJwt } }
+
+  # ------------------------------------------------------------------
   # Image storage (S3). Images are public catalog photos, so only the
   # shop/ and product/ prefixes are readable by everyone. Uploads happen
   # through short-lived presigned URLs only.
