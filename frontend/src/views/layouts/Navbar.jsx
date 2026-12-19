@@ -35,6 +35,7 @@ export default function Navbar() {
         <nav className={`nav-links ${open ? 'open' : ''}`}>
           <NavLink to="/shops" onClick={close}>Shops</NavLink>
           <NavLink to="/products" onClick={close}>Products</NavLink>
+          {user?.role === 'CUSTOMER' && <NavLink to="/shop/register" onClick={close}>Open a shop</NavLink>}
           {user?.role === 'SHOP_OWNER' && <NavLink to="/shop/dashboard" onClick={close}>My shop</NavLink>}
           {user?.role === 'ADMIN' && <NavLink to="/admin" onClick={close}>Admin</NavLink>}
           {user && <NavLink to="/bookings" onClick={close}>My bookings</NavLink>}

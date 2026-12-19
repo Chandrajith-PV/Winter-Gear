@@ -84,6 +84,13 @@ const realAuth = {
   },
 }
 
+// Mock mode only: stands in for the backend adding the user to the SHOP_OWNER group.
+// The role takes effect at the next login, exactly like the real Cognito token.
+export function promoteMockUser(sub) {
+  const users = read(MOCK_USERS, []).map((u) => (u.sub === sub ? { ...u, role: 'SHOP_OWNER' } : u))
+  localStorage.setItem(MOCK_USERS, JSON.stringify(users))
+}
+
 export const auth = useMockAuth ? mockAuth : realAuth
 export const getIdToken = () => auth.token()
 

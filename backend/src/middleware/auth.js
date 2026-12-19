@@ -6,7 +6,7 @@ function getUser(event) {
   if (!claims) throw forbidden('Authentication required')
   const groups = String(claims['cognito:groups'] || '').replace(/[[\]]/g, '').split(/[\s,]+/).filter(Boolean)
   const role = groups.includes('ADMIN') ? 'ADMIN' : groups.includes('SHOP_OWNER') ? 'SHOP_OWNER' : 'CUSTOMER'
-  return { userId: claims.sub, email: claims.email, name: claims.name, role }
+  return { userId: claims.sub, username: claims['cognito:username'] || claims.sub, email: claims.email, name: claims.name, role }
 }
 
 /** Use inside a controller: const user = requireRole(event, 'SHOP_OWNER', 'ADMIN') */

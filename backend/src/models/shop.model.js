@@ -1,5 +1,5 @@
 const T = require('../config/tables')
-const { scanAll, getItem } = require('../utils/db')
+const { scanAll, queryAll, getItem, putItem, updateItem } = require('../utils/db')
 
 module.exports = {
   findApproved: () =>
@@ -9,4 +9,16 @@ module.exports = {
       ExpressionAttributeValues: { ':a': 'APPROVED' },
     }),
   findById: (shopId) => getItem(T.SHOP, { shopId }),
+  create: (shop) => putItem(T.SHOP, shop, { ConditionExpression: 'attribute_not_exists(shopId)' }),
+  update: (shopId, fields) => updateItem(T.SHOP, { shopId }, fields),
+  // A user owns at most one shop. Uses the OwnerIndex GSI.
+  findByOwner: async (ownerId) =>
+    (
+      await queryAll({
+        TableName: T.SHOP,
+        IndexName: 'OwnerIndex',
+        KeyConditionExpression: 'ownerId = :o',
+        ExpressionAttributeValues: { ':o': ownerId },
+      })
+    )[0],
 }
