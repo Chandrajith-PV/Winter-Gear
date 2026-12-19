@@ -120,6 +120,17 @@ Resources:
   # ------------------------------------------------------------------
   # Lambda functions: customer browsing. Add new functions below.
   # ------------------------------------------------------------------
+  CheckAvailabilityFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/availability.check
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref ProductsTable }
+        - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
+        - DynamoDBReadPolicy: { TableName: !Ref InventoryTable }
+      Events:
+        Api: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: POST, Path: /availability/check } }
+
   ListShopsFunction:
     Type: AWS::Serverless::Function
     Properties:

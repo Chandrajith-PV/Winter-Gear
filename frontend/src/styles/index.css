@@ -269,3 +269,12 @@ textarea:focus-visible { outline: 2px solid var(--glacier); outline-offset: 2px;
   .owner-product-actions { grid-column: 1 / -1; justify-content: flex-start; }
   .stock-actions { grid-template-columns: 1fr; }
 }
+
+
+/* ---- Part 3A booking availability ---- */
+.date-range-picker { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; min-width: 0; }
+.date-range-picker .note, .date-range-picker .error-text { grid-column: 1 / -1; margin: 0; }
+.availability-badge { margin: 8px 0; font-weight: 600; }
+@media (max-width: 560px) { .date-range-picker { grid-template-columns: 1fr; } }
+.form-grid > .date-range-picker { grid-column: 1 / -1; }
+.cart-controls { grid-template-columns: 80px minmax(0, 1fr); }
