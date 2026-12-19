@@ -49,3 +49,7 @@ CLAUDE.local.md
 *.tgz
 tmp/
 .cache/
+
+
+packaged.yam
+template-test.json

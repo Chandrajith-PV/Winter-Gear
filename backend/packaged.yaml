@@ -1,0 +1,651 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: WinterGear - serverless rental marketplace backend (Cognito, API Gateway,
+  Lambda, DynamoDB)
+Parameters:
+  Stage:
+    Type: String
+    Default: dev
+    AllowedPattern: ^[a-z0-9-]{2,15}$
+    Description: Environment name, e.g. dev, prod, or dev-asha so each teammate can
+      deploy a private copy.
+  FrontendOrigin:
+    Type: String
+    Default: http://localhost:5173
+    Description: Deployed frontend URL (Amplify) allowed by CORS. Leave default until
+      Amplify is set up.
+Globals:
+  Function:
+    Runtime: nodejs24.x
+    Timeout: 10
+    MemorySize: 256
+    CodeUri: src/
+    Environment:
+      Variables:
+        TABLE_USERS:
+          Ref: UsersTable
+        TABLE_SHOP:
+          Ref: ShopTable
+        TABLE_PRODUCTS:
+          Ref: ProductsTable
+        TABLE_INVENTORY:
+          Ref: InventoryTable
+        TABLE_ORDERS:
+          Ref: OrdersTable
+        TABLE_SHOP_BOOKINGS:
+          Ref: ShopBookingsTable
+        TABLE_PAYMENTS:
+          Ref: PaymentsTable
+        TABLE_REVIEWS:
+          Ref: ReviewsTable
+        UPLOADS_BUCKET:
+          Ref: UploadsBucket
+Resources:
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName:
+        Fn::Sub: wintergear-${Stage}-users
+      UsernameAttributes:
+      - email
+      AutoVerifiedAttributes:
+      - email
+      Schema:
+      - Name: email
+        Required: true
+        Mutable: true
+      - Name: name
+        Required: true
+        Mutable: true
+      - Name: phone_number
+        Required: false
+        Mutable: true
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireLowercase: true
+          RequireUppercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+      LambdaConfig:
+        PostConfirmation:
+          Fn::GetAtt:
+          - PostConfirmationFunction
+          - Arn
+    Metadata:
+      SamResourceId: UserPool
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId:
+        Ref: UserPool
+      ClientName: wintergear-web
+      GenerateSecret: false
+      ExplicitAuthFlows:
+      - ALLOW_USER_SRP_AUTH
+      - ALLOW_REFRESH_TOKEN_AUTH
+      PreventUserExistenceErrors: ENABLED
+    Metadata:
+      SamResourceId: UserPoolClient
+  CustomerGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      UserPoolId:
+        Ref: UserPool
+      GroupName: CUSTOMER
+      Description: Tourists renting gear
+    Metadata:
+      SamResourceId: CustomerGroup
+  ShopOwnerGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      UserPoolId:
+        Ref: UserPool
+      GroupName: SHOP_OWNER
+      Description: Rental shop owners
+    Metadata:
+      SamResourceId: ShopOwnerGroup
+  AdminGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      UserPoolId:
+        Ref: UserPool
+      GroupName: ADMIN
+      Description: Platform administrators
+    Metadata:
+      SamResourceId: AdminGroup
+  PostConfirmationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/postConfirmation.controller.handler
+      Policies:
+      - DynamoDBCrudPolicy:
+          TableName:
+            Ref: UsersTable
+      - Statement:
+        - Effect: Allow
+          Action: cognito-idp:AdminAddUserToGroup
+          Resource:
+            Fn::Sub: arn:aws:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/*
+      CodeUri: s3://wintergear-deploy-415600258283/41c80969d7171845dbdb6edf892e9677
+    Metadata:
+      SamResourceId: PostConfirmationFunction
+  PostConfirmationPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName:
+        Ref: PostConfirmationFunction
+      Principal: cognito-idp.amazonaws.com
+      SourceArn:
+        Fn::Sub: arn:aws:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/*
+    Metadata:
+      SamResourceId: PostConfirmationPermission
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName:
+        Ref: Stage
+      CorsConfiguration:
+        AllowOrigins:
+        - Ref: FrontendOrigin
+        AllowHeaders:
+        - Content-Type
+        - Authorization
+        AllowMethods:
+        - GET
+        - POST
+        - PUT
+        - PATCH
+        - DELETE
+        - OPTIONS
+      Auth:
+        Authorizers:
+          CognitoJwt:
+            IdentitySource: $request.header.Authorization
+            JwtConfiguration:
+              issuer:
+                Fn::Sub: https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
+              audience:
+              - Ref: UserPoolClient
+    Metadata:
+      SamResourceId: HttpApi
+  ListShopsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/shop.controller.list
+      Policies:
+      - DynamoDBReadPolicy:
+          TableName:
+            Ref: ShopTable
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId:
+              Ref: HttpApi
+            Method: GET
+            Path: /shops
+      CodeUri: s3://wintergear-deploy-415600258283/41c80969d7171845dbdb6edf892e9677
+    Metadata:
+      SamResourceId: ListShopsFunction
+  GetShopFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/shop.controller.get
+      Policies:
+      - DynamoDBReadPolicy:
+          TableName:
+            Ref: ShopTable
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId:
+              Ref: HttpApi
+            Method: GET
+            Path: /shops/{shopId}
+      CodeUri: s3://wintergear-deploy-415600258283/41c80969d7171845dbdb6edf892e9677
+    Metadata:
+      SamResourceId: GetShopFunction
+  ListProductsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/product.controller.list
+      Policies:
+      - DynamoDBReadPolicy:
+          TableName:
+            Ref: ProductsTable
+      - DynamoDBReadPolicy:
+          TableName:
+            Ref: ShopTable
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId:
+              Ref: HttpApi
+            Method: GET
+            Path: /products
+      CodeUri: s3://wintergear-deploy-415600258283/41c80969d7171845dbdb6edf892e9677
+    Metadata:
+      SamResourceId: ListProductsFunction
+  GetProductFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/product.controller.get
+      Policies:
+      - DynamoDBReadPolicy:
+          TableName:
+            Ref: ProductsTable
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId:
+              Ref: HttpApi
+            Method: GET
+            Path: /products/{productId}
+      CodeUri: s3://wintergear-deploy-415600258283/41c80969d7171845dbdb6edf892e9677
+    Metadata:
+      SamResourceId: GetProductFunction
+  MeFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/me.controller.get
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId:
+              Ref: HttpApi
+            Method: GET
+            Path: /me
+            Auth:
+              Authorizer: CognitoJwt
+      CodeUri: s3://wintergear-deploy-415600258283/41c80969d7171845dbdb6edf892e9677
+    Metadata:
+      SamResourceId: MeFunction
+  RegisterShopFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/shopOwner.controller.register
+      Environment:
+        Variables:
+          USER_POOL_ID:
+            Ref: UserPool
+      Policies:
+      - DynamoDBCrudPolicy:
+          TableName:
+            Ref: ShopTable
+      - Statement:
+        - Effect: Allow
+          Action: cognito-idp:AdminAddUserToGroup
+          Resource:
+            Fn::GetAtt:
+            - UserPool
+            - Arn
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId:
+              Ref: HttpApi
+            Method: POST
+            Path: /shops
+            Auth:
+              Authorizer: CognitoJwt
+      CodeUri: s3://wintergear-deploy-415600258283/41c80969d7171845dbdb6edf892e9677
+    Metadata:
+      SamResourceId: RegisterShopFunction
+  MyShopFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/shopOwner.controller.mine
+      Policies:
+      - DynamoDBReadPolicy:
+          TableName:
+            Ref: ShopTable
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId:
+              Ref: HttpApi
+            Method: GET
+            Path: /shops/mine
+            Auth:
+              Authorizer: CognitoJwt
+      CodeUri: s3://wintergear-deploy-415600258283/41c80969d7171845dbdb6edf892e9677
+    Metadata:
+      SamResourceId: MyShopFunction
+  UpdateMyShopFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/shopOwner.controller.update
+      Policies:
+      - DynamoDBCrudPolicy:
+          TableName:
+            Ref: ShopTable
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId:
+              Ref: HttpApi
+            Method: PUT
+            Path: /shops/mine
+            Auth:
+              Authorizer: CognitoJwt
+      CodeUri: s3://wintergear-deploy-415600258283/41c80969d7171845dbdb6edf892e9677
+    Metadata:
+      SamResourceId: UpdateMyShopFunction
+  PresignUploadFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: controllers/upload.controller.presign
+      Policies:
+      - Statement:
+        - Effect: Allow
+          Action: s3:PutObject
+          Resource:
+            Fn::Sub: ${UploadsBucket.Arn}/*
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId:
+              Ref: HttpApi
+            Method: POST
+            Path: /uploads/presign
+            Auth:
+              Authorizer: CognitoJwt
+      CodeUri: s3://wintergear-deploy-415600258283/41c80969d7171845dbdb6edf892e9677
+    Metadata:
+      SamResourceId: PresignUploadFunction
+  UploadsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName:
+        Fn::Sub: wintergear-${Stage}-uploads-${AWS::AccountId}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: false
+        RestrictPublicBuckets: false
+      CorsConfiguration:
+        CorsRules:
+        - AllowedOrigins:
+          - Ref: FrontendOrigin
+          AllowedMethods:
+          - PUT
+          - GET
+          AllowedHeaders:
+          - '*'
+          MaxAge: 3000
+    Metadata:
+      SamResourceId: UploadsBucket
+  UploadsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket:
+        Ref: UploadsBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Sid: PublicReadCatalogImages
+          Effect: Allow
+          Principal: '*'
+          Action: s3:GetObject
+          Resource:
+          - Fn::Sub: ${UploadsBucket.Arn}/shop/*
+          - Fn::Sub: ${UploadsBucket.Arn}/product/*
+    Metadata:
+      SamResourceId: UploadsBucketPolicy
+  UsersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName:
+        Fn::Sub: wintergear-${Stage}-Users
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+      - AttributeName: userId
+        AttributeType: S
+      - AttributeName: email
+        AttributeType: S
+      KeySchema:
+      - AttributeName: userId
+        KeyType: HASH
+      GlobalSecondaryIndexes:
+      - IndexName: EmailIndex
+        KeySchema:
+        - AttributeName: email
+          KeyType: HASH
+        Projection:
+          ProjectionType: ALL
+    Metadata:
+      SamResourceId: UsersTable
+  ShopTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName:
+        Fn::Sub: wintergear-${Stage}-Shop
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+      - AttributeName: shopId
+        AttributeType: S
+      - AttributeName: ownerId
+        AttributeType: S
+      KeySchema:
+      - AttributeName: shopId
+        KeyType: HASH
+      GlobalSecondaryIndexes:
+      - IndexName: OwnerIndex
+        KeySchema:
+        - AttributeName: ownerId
+          KeyType: HASH
+        - AttributeName: shopId
+          KeyType: RANGE
+        Projection:
+          ProjectionType: ALL
+    Metadata:
+      SamResourceId: ShopTable
+  ProductsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName:
+        Fn::Sub: wintergear-${Stage}-Products
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+      - AttributeName: productId
+        AttributeType: S
+      - AttributeName: shopId
+        AttributeType: S
+      - AttributeName: category
+        AttributeType: S
+      KeySchema:
+      - AttributeName: productId
+        KeyType: HASH
+      GlobalSecondaryIndexes:
+      - IndexName: ShopProductsIndex
+        KeySchema:
+        - AttributeName: shopId
+          KeyType: HASH
+        - AttributeName: productId
+          KeyType: RANGE
+        Projection:
+          ProjectionType: ALL
+      - IndexName: CategoryIndex
+        KeySchema:
+        - AttributeName: category
+          KeyType: HASH
+        - AttributeName: productId
+          KeyType: RANGE
+        Projection:
+          ProjectionType: ALL
+    Metadata:
+      SamResourceId: ProductsTable
+  InventoryTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName:
+        Fn::Sub: wintergear-${Stage}-Inventory
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+      - AttributeName: stockKey
+        AttributeType: S
+      - AttributeName: rentalDate
+        AttributeType: S
+      KeySchema:
+      - AttributeName: stockKey
+        KeyType: HASH
+      - AttributeName: rentalDate
+        KeyType: RANGE
+    Metadata:
+      SamResourceId: InventoryTable
+  OrdersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName:
+        Fn::Sub: wintergear-${Stage}-Orders
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+      - AttributeName: orderId
+        AttributeType: S
+      - AttributeName: customerId
+        AttributeType: S
+      - AttributeName: createdAt
+        AttributeType: S
+      KeySchema:
+      - AttributeName: orderId
+        KeyType: HASH
+      GlobalSecondaryIndexes:
+      - IndexName: CustomerOrdersIndex
+        KeySchema:
+        - AttributeName: customerId
+          KeyType: HASH
+        - AttributeName: createdAt
+          KeyType: RANGE
+        Projection:
+          ProjectionType: ALL
+    Metadata:
+      SamResourceId: OrdersTable
+  ShopBookingsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName:
+        Fn::Sub: wintergear-${Stage}-ShopBookings
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+      - AttributeName: shopId
+        AttributeType: S
+      - AttributeName: bookingKey
+        AttributeType: S
+      - AttributeName: orderId
+        AttributeType: S
+      - AttributeName: shopBookingId
+        AttributeType: S
+      - AttributeName: customerId
+        AttributeType: S
+      - AttributeName: createdAtShopBookingId
+        AttributeType: S
+      KeySchema:
+      - AttributeName: shopId
+        KeyType: HASH
+      - AttributeName: bookingKey
+        KeyType: RANGE
+      GlobalSecondaryIndexes:
+      - IndexName: OrderBookingsIndex
+        KeySchema:
+        - AttributeName: orderId
+          KeyType: HASH
+        - AttributeName: shopBookingId
+          KeyType: RANGE
+        Projection:
+          ProjectionType: ALL
+      - IndexName: CustomerBookingsIndex
+        KeySchema:
+        - AttributeName: customerId
+          KeyType: HASH
+        - AttributeName: createdAtShopBookingId
+          KeyType: RANGE
+        Projection:
+          ProjectionType: ALL
+    Metadata:
+      SamResourceId: ShopBookingsTable
+  PaymentsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName:
+        Fn::Sub: wintergear-${Stage}-Payments
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+      - AttributeName: paymentId
+        AttributeType: S
+      - AttributeName: orderId
+        AttributeType: S
+      KeySchema:
+      - AttributeName: paymentId
+        KeyType: HASH
+      GlobalSecondaryIndexes:
+      - IndexName: OrderPaymentsIndex
+        KeySchema:
+        - AttributeName: orderId
+          KeyType: HASH
+        - AttributeName: paymentId
+          KeyType: RANGE
+        Projection:
+          ProjectionType: ALL
+    Metadata:
+      SamResourceId: PaymentsTable
+  ReviewsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName:
+        Fn::Sub: wintergear-${Stage}-Reviews
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+      - AttributeName: reviewId
+        AttributeType: S
+      - AttributeName: shopId
+        AttributeType: S
+      - AttributeName: productId
+        AttributeType: S
+      KeySchema:
+      - AttributeName: reviewId
+        KeyType: HASH
+      GlobalSecondaryIndexes:
+      - IndexName: ShopReviewsIndex
+        KeySchema:
+        - AttributeName: shopId
+          KeyType: HASH
+        Projection:
+          ProjectionType: ALL
+      - IndexName: ProductReviewsIndex
+        KeySchema:
+        - AttributeName: productId
+          KeyType: HASH
+        Projection:
+          ProjectionType: ALL
+    Metadata:
+      SamResourceId: ReviewsTable
+Outputs:
+  ApiUrl:
+    Description: Put this in frontend/.env.local as VITE_API_URL
+    Value:
+      Fn::Sub: https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/${Stage}
+  UserPoolId:
+    Description: VITE_COGNITO_USER_POOL_ID
+    Value:
+      Ref: UserPool
+  UserPoolClientId:
+    Description: VITE_COGNITO_CLIENT_ID
+    Value:
+      Ref: UserPoolClient
+  UploadsBucketName:
+    Description: S3 bucket for shop and product images
+    Value:
+      Ref: UploadsBucket
+  Region:
+    Value:
+      Ref: AWS::Region
