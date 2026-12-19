@@ -102,7 +102,9 @@ Resources:
     Properties:
       StageName: !Ref Stage
       CorsConfiguration:
-        AllowOrigins: [http://localhost:5173, !Ref FrontendOrigin]
+        # FrontendOrigin defaults to http://localhost:5173, so local dev is covered.
+        # Listing localhost separately would create a duplicate entry.
+        AllowOrigins: [!Ref FrontendOrigin]
         AllowHeaders: [Content-Type, Authorization]
         AllowMethods: [GET, POST, PUT, PATCH, DELETE, OPTIONS]
       Auth:
@@ -234,7 +236,9 @@ Resources:
         RestrictPublicBuckets: false
       CorsConfiguration:
         CorsRules:
-          - AllowedOrigins: [http://localhost:5173, !Ref FrontendOrigin]
+          # FrontendOrigin defaults to http://localhost:5173, so local dev is covered.
+          # Listing localhost separately would create a duplicate entry, which CloudFormation rejects.
+          - AllowedOrigins: [!Ref FrontendOrigin]
             AllowedMethods: [PUT, GET]
             AllowedHeaders: ['*']
             MaxAge: 3000
