@@ -1,12 +1,12 @@
 // Loads shared/seed-data.json into the deployed DynamoDB tables.
-//   cd backend && npm install && AWS_REGION=ap-south-1 STAGE=dev npm run seed
+//   cd backend && npm install && AWS_REGION=ap-southeast-2 STAGE=dev npm run seed
 const path = require('path')
 const { DynamoDBClient } = require('@aws-sdk/client-dynamodb')
 const { DynamoDBDocumentClient, BatchWriteCommand } = require('@aws-sdk/lib-dynamodb')
 const seed = require(path.join(__dirname, '../../shared/seed-data.json'))
 
 const stage = process.env.STAGE || 'dev'
-const region = process.env.AWS_REGION || 'ap-south-1'
+const region = process.env.AWS_REGION || 'ap-southeast-2'
 const doc = DynamoDBDocumentClient.from(new DynamoDBClient({ region }))
 
 async function load(table, items) {

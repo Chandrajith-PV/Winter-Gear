@@ -1,4 +1,4 @@
-const { S3Client, PutObjectCommand } = require('@aws-sdk/client-s3')
+const { S3Client, PutObjectCommand, GetObjectCommand } = require('@aws-sdk/client-s3')
 const { getSignedUrl } = require('@aws-sdk/s3-request-presigner')
 
 const s3 = new S3Client({})
@@ -11,4 +11,8 @@ module.exports = {
     getSignedUrl(s3, new PutObjectCommand({ Bucket: bucket(), Key, ContentType }), { expiresIn: 300 }),
   publicUrl: (key) => `https://${bucket()}.s3.${region()}.amazonaws.com/${key}`,
   publicUrlPrefix: () => (bucket() ? `https://${bucket()}.s3.` : null),
+  storeInvoice: async (key, html) => {
+    await s3.send(new PutObjectCommand({ Bucket: bucket(), Key: key, Body: html, ContentType: 'text/html; charset=utf-8', ServerSideEncryption: 'AES256' }))
+    return getSignedUrl(s3, new GetObjectCommand({ Bucket: bucket(), Key: key, ResponseContentDisposition: 'inline; filename=\"wintergear-invoice.html\"' }), { expiresIn: 300 })
+  },
 }

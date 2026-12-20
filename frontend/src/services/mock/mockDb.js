@@ -4,7 +4,8 @@ import seed from '../../../../shared/seed-data.json'
 
 const delay = (ms = 250) => new Promise((r) => setTimeout(r, ms))
 const norm = (s) => String(s || '').toLowerCase().trim()
-const approvedShops = () => seed.shops.filter((s) => s.approvalStatus === 'APPROVED')
+const statusOverrides = () => { try { return JSON.parse(localStorage.getItem('wg_mock_shop_status')) || {} } catch { return {} } }
+const approvedShops = () => seed.shops.filter((s) => (statusOverrides()[s.shopId] || s.approvalStatus) === 'APPROVED')
 const activeProducts = () => seed.products.filter((p) => p.status === 'ACTIVE')
 
 export const mockDb = {

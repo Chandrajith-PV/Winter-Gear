@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react'
+import { createReview } from '@/controllers/review.controller'
 import { Link, useParams } from 'react-router-dom'
 import { useOrder, cancelOrder } from '@/controllers/booking.controller'
 import { bookingStatusLabel, paymentStatusLabel, canCancelOrder, secondsLeft, formatCountdown } from '@/models/booking'
+import { qrPayload } from '@/models/payment'
+import QrCode from '@/views/components/QrCode'
 import { Loader, ErrorBox } from '@/views/components/State'
 
 export default function OrderDetail() {
@@ -10,6 +13,8 @@ export default function OrderDetail() {
   const [now, setNow] = useState(Date.now())
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState('')
+  const [reviewDrafts, setReviewDrafts] = useState({})
+  const [reviewMessage, setReviewMessage] = useState('')
   const order = data?.order
   const holding = canCancelOrder(order)
 
@@ -26,7 +31,8 @@ export default function OrderDetail() {
   const expired = holding && left === 0
 
   const cancel = async () => {
-    if (!window.confirm('Cancel this order? Your reserved gear will be released.')) return
+    const paid = order.paymentStatus === 'PAID'
+    if (!window.confirm(paid ? 'Request cancellation? The administrator must review and process the demo refund.' : 'Cancel this order? Your reserved gear will be released.')) return
     setBusy(true); setActionError('')
     try { await cancelOrder(orderId); reload() } catch (e) { setActionError(e.message) } finally { setBusy(false) }
   }
@@ -36,12 +42,13 @@ export default function OrderDetail() {
       <h1>Order {order.orderId}</h1>
       <div className="panel">
         <div className="row-between">
-          <span className={`chip chip-sm status-${order.orderStatus.toLowerCase()}`}>{order.orderStatus === 'PENDING' ? 'Reserved, waiting for payment' : bookingStatusLabel(order.orderStatus)}</span>
+          <span className={`chip chip-sm status-${order.orderStatus.toLowerCase()}`}>{order.orderStatus === 'PENDING' ? 'Reserved, waiting for payment' : order.orderStatus === 'CONFIRMED' ? 'Paid and confirmed' : bookingStatusLabel(order.orderStatus)}</span>
           <span className="muted small">{paymentStatusLabel(order.paymentStatus)}</span>
         </div>
         {holding && !expired && <p className="hold-timer" role="status">Reserved for you for <strong>{formatCountdown(left)}</strong>. Pay before it runs out.</p>}
         {expired && <p className="error-text">The reservation has run out. Refresh to see the latest status.</p>}
-        {order.orderStatus === 'CANCELLED' && <p className="muted">This order was cancelled and the gear was released.</p>}
+        {order.orderStatus === 'CANCELLED' && <p className="muted">{order.paymentStatus === 'REFUNDED' ? 'This order was refunded and the gear was released.' : 'This order was cancelled and the gear was released.'}</p>}
+        {order.paymentStatus === 'PAID' && <p className="note">Payment received. Show each booking's QR code at the shop for pickup. <Link to={`/orders/${order.orderId}/invoice`}>View invoice</Link></p>}
       </div>
 
       {data.bookings.map((b) => (
@@ -56,6 +63,18 @@ export default function OrderDetail() {
               <li key={n}><strong>{i.productName}</strong> · size {i.size} · qty {i.quantity} · {i.startDate} to {i.endDate} ({i.days} day{i.days === 1 ? '' : 's'}) · ₹{i.rentalAmount} + deposit ₹{i.deposit}</li>
             ))}
           </ul>
+          {b.qrToken && (
+            <div className="booking-qr">
+              <QrCode text={qrPayload(b)} size={140} label={`QR code for booking ${b.shopBookingId}`} />
+              <span className="muted small">Show this at pickup and return</span>
+            </div>
+          )}
+          {b.bookingStatus === 'RETURNED' && <form className="form-grid review-form" onSubmit={async (e) => { e.preventDefault(); setActionError(''); setReviewMessage(''); try { await createReview({ shopBookingId: b.shopBookingId, rating: Number(reviewDrafts[b.shopBookingId]?.rating || 5), comment: reviewDrafts[b.shopBookingId]?.comment || '' }); setReviewMessage(`Review submitted for ${b.shopName}.`); reload() } catch (err) { setActionError(err.message) } }}>
+            <h4>Rate {b.shopName}</h4>
+            <label>Rating<select value={reviewDrafts[b.shopBookingId]?.rating || '5'} onChange={e => setReviewDrafts(old => ({ ...old, [b.shopBookingId]: { ...old[b.shopBookingId], rating: e.target.value } }))}><option value="5">5 – Excellent</option><option value="4">4 – Good</option><option value="3">3 – Average</option><option value="2">2 – Poor</option><option value="1">1 – Very poor</option></select></label>
+            <label>Comment<textarea maxLength={1000} value={reviewDrafts[b.shopBookingId]?.comment || ''} onChange={e => setReviewDrafts(old => ({ ...old, [b.shopBookingId]: { ...old[b.shopBookingId], comment: e.target.value } }))} /></label>
+            <button className="btn btn-ghost btn-sm">Submit review</button>
+          </form>}
         </section>
       ))}
 
@@ -67,10 +86,12 @@ export default function OrderDetail() {
           <div className="total"><dt>Total</dt><dd>₹{order.totalAmount}</dd></div>
         </dl>
         {actionError && <p className="error-text">{actionError}</p>}
-        {holding && (
+        {reviewMessage && <p className="success-text">{reviewMessage}</p>}
+        {order.orderStatus === 'CANCELLATION_REQUESTED' && <p className="note">Cancellation requested. The administrator will review the request and process any eligible demo refund.</p>}
+        {(holding || (order.paymentStatus === 'PAID' && order.orderStatus === 'CONFIRMED' && data.bookings.every(b => !['COLLECTED','RETURNED'].includes(b.bookingStatus)))) && (
           <div className="row-between order-actions">
-            <button className="btn btn-ghost" onClick={cancel} disabled={busy}>Cancel order</button>
-            {!expired && <Link className="btn btn-accent" to={`/checkout?orderId=${order.orderId}`}>Continue to payment</Link>}
+            <button className="btn btn-ghost" onClick={cancel} disabled={busy}>{order.paymentStatus === 'PAID' ? 'Request cancellation' : 'Cancel order'}</button>
+            {holding && !expired && <Link className="btn btn-accent" to={`/checkout?orderId=${order.orderId}`}>Continue to payment</Link>}
           </div>
         )}
         <Link className="link-btn center" to="/bookings">All my bookings</Link>

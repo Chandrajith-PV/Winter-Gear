@@ -48,7 +48,7 @@ test('release reverses the stock with a reservedQuantity guard and cancels order
   const [stock, order, booking] = sent.TransactItems.map((t) => t.Update)
   assert.match(stock.UpdateExpression, /reservedQuantity - :q/)
   assert.equal(stock.ConditionExpression, 'reservedQuantity >= :q')
-  assert.match(order.ConditionExpression, /orderStatus = :p AND paymentStatus = :p/)
+  assert.match(order.ConditionExpression, /orderStatus = :f AND paymentStatus = :p/)
   assert.equal(booking.ExpressionAttributeValues[':c'], 'CANCELLED')
 })
 

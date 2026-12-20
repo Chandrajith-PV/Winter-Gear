@@ -8,6 +8,7 @@ module.exports = {
       FilterExpression: 'approvalStatus = :a',
       ExpressionAttributeValues: { ':a': 'APPROVED' },
     }),
+  findAll: () => scanAll({ TableName: T.SHOP }),
   findById: (shopId) => getItem(T.SHOP, { shopId }),
   create: (shop) => putItem(T.SHOP, shop, { ConditionExpression: 'attribute_not_exists(shopId)' }),
   update: (shopId, fields) => updateItem(T.SHOP, { shopId }, fields),

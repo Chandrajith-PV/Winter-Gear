@@ -1,7 +1,11 @@
 const T = require('../config/tables')
-const { queryAll } = require('../utils/db')
+const { queryAll, scanAll, updateItem } = require('../utils/db')
 
 module.exports = {
+  findAll: () => scanAll({ TableName: T.SHOP_BOOKINGS }),
+  findById: async (shopBookingId) => (await scanAll({ TableName: T.SHOP_BOOKINGS, FilterExpression: 'shopBookingId = :b', ExpressionAttributeValues: { ':b': shopBookingId } }))[0],
+  update: (booking, fields) => updateItem(T.SHOP_BOOKINGS, { shopId: booking.shopId, bookingKey: booking.bookingKey }, fields),
+
   /** Every shop booking of one order (OrderBookingsIndex). */
   findByOrder: (orderId) =>
     queryAll({

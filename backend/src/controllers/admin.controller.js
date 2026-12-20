@@ -1,0 +1,20 @@
+const { wrap } = require('../middleware/wrap')
+const { requireRole } = require('../middleware/auth')
+const { ok } = require('../utils/response')
+const { parseBody } = require('../utils/request')
+const admin = require('../services/admin.service')
+const payments = require('../services/payment.service')
+
+const guard = (event) => requireRole(event, 'ADMIN')
+
+exports.stats = wrap(async (event) => { guard(event); return ok(await admin.stats()) })
+exports.shops = wrap(async (event) => { guard(event); return ok({ items: await admin.listShops(event.queryStringParameters?.status) }) })
+exports.setShopStatus = wrap(async (event) => { guard(event); return ok(await admin.setShopStatus(event.pathParameters.shopId, parseBody(event).status)) })
+exports.payments = wrap(async (event) => { guard(event); return ok({ items: await admin.listPayments() }) })
+exports.refund = wrap(async (event) => { guard(event); return ok(await payments.refundPayment(event.pathParameters.paymentId)) })
+exports.bookings = wrap(async (event) => { guard(event); return ok({ items: await admin.listBookings() }) })
+
+exports.customers = wrap(async (event) => { guard(event); return ok({ items: await admin.listCustomers() }) })
+exports.setCustomerStatus = wrap(async (event) => { guard(event); return ok(await admin.setCustomerStatus(event.pathParameters.userId, parseBody(event).status)) })
+exports.products = wrap(async (event) => { guard(event); return ok({ items: await admin.listProducts() }) })
+exports.moderateProduct = wrap(async (event) => { guard(event); return ok(await admin.moderateProduct(event.pathParameters.productId, parseBody(event).status)) })

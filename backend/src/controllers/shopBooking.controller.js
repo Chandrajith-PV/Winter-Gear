@@ -1,0 +1,8 @@
+const { wrap } = require('../middleware/wrap')
+const { requireRole } = require('../middleware/auth')
+const { ok } = require('../utils/response')
+const { parseBody } = require('../utils/request')
+const service = require('../services/shopBooking.service')
+exports.mine = wrap(async (event) => ok(await service.listMine(requireRole(event, 'SHOP_OWNER'))))
+exports.decide = wrap(async (event) => ok(await service.decide(requireRole(event, 'SHOP_OWNER'), event.pathParameters.bookingId, parseBody(event).decision)))
+exports.qr = wrap(async (event) => ok(await service.processQr(requireRole(event, 'SHOP_OWNER'), parseBody(event))))

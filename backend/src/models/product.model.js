@@ -1,5 +1,5 @@
 const T = require('../config/tables')
-const { scanAll, queryAll, getItem } = require('../utils/db')
+const { scanAll, queryAll, getItem, updateItem } = require('../utils/db')
 
 module.exports = {
   findAll: () => scanAll({ TableName: T.PRODUCTS }),
@@ -18,4 +18,5 @@ module.exports = {
       ExpressionAttributeValues: { ':c': category },
     }),
   findById: (productId) => getItem(T.PRODUCTS, { productId }),
+  update: (productId, fields) => updateItem(T.PRODUCTS, { productId }, fields),
 }
