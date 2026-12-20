@@ -30,6 +30,8 @@ Globals:
         TABLE_PAYMENTS: !Ref PaymentsTable
         TABLE_REVIEWS: !Ref ReviewsTable
         UPLOADS_BUCKET: !Ref UploadsBucket
+        SNS_TOPIC_ARN: !Ref BookingNotificationsTopic
+        PAYMENT_MODE: demo
 
 Resources:
   # ------------------------------------------------------------------
@@ -394,10 +396,267 @@ Resources:
           Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /bookings/mine, Auth: { Authorizer: CognitoJwt } }
 
   # ------------------------------------------------------------------
+  # Part 4: simulated demo payments and administrator operations.
+  # The backend validates a fixed demo signature. No external gateway or webhook is used.
+  # ------------------------------------------------------------------
+  CreatePaymentFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/payment.create
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref OrdersTable }
+        - DynamoDBReadPolicy: { TableName: !Ref PaymentsTable }
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:PutItem
+              Resource:
+                - !GetAtt PaymentsTable.Arn
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Method: POST, Path: '/payments/create', Auth: { Authorizer: CognitoJwt } }
+
+  VerifyPaymentFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/payment.verify
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref OrdersTable }
+        - DynamoDBReadPolicy: { TableName: !Ref ShopBookingsTable }
+        - DynamoDBReadPolicy: { TableName: !Ref PaymentsTable }
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:UpdateItem
+              Resource:
+                - !GetAtt OrdersTable.Arn
+                - !GetAtt PaymentsTable.Arn
+                - !GetAtt ShopBookingsTable.Arn
+        - SNSPublishMessagePolicy: { TopicName: !GetAtt BookingNotificationsTopic.TopicName }
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Method: POST, Path: '/payments/verify', Auth: { Authorizer: CognitoJwt } }
+
+  GetInvoiceFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/payment.invoice
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref OrdersTable }
+        - DynamoDBReadPolicy: { TableName: !Ref ShopBookingsTable }
+        - DynamoDBReadPolicy: { TableName: !Ref PaymentsTable }
+        - Statement:
+            - Effect: Allow
+              Action: [s3:PutObject, s3:GetObject]
+              Resource: !Sub ${UploadsBucket.Arn}/invoices/*
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Method: GET, Path: '/orders/{orderId}/invoice', Auth: { Authorizer: CognitoJwt } }
+
+  AdminStatsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/admin.stats
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
+        - DynamoDBReadPolicy: { TableName: !Ref OrdersTable }
+        - DynamoDBReadPolicy: { TableName: !Ref PaymentsTable }
+        - DynamoDBReadPolicy: { TableName: !Ref UsersTable }
+        - DynamoDBReadPolicy: { TableName: !Ref ProductsTable }
+        - DynamoDBReadPolicy: { TableName: !Ref ShopBookingsTable }
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Method: GET, Path: '/admin/stats', Auth: { Authorizer: CognitoJwt } }
+
+  AdminShopsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/admin.shops
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Method: GET, Path: '/admin/shops', Auth: { Authorizer: CognitoJwt } }
+
+  AdminSetShopStatusFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/admin.setShopStatus
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:UpdateItem
+              Resource:
+                - !GetAtt ShopTable.Arn
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Method: POST, Path: '/admin/shops/{shopId}/status', Auth: { Authorizer: CognitoJwt } }
+
+  AdminPaymentsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/admin.payments
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref PaymentsTable }
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Method: GET, Path: '/admin/payments', Auth: { Authorizer: CognitoJwt } }
+
+  AdminBookingsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/admin.bookings
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref ShopBookingsTable }
+        - DynamoDBReadPolicy: { TableName: !Ref OrdersTable }
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Method: GET, Path: '/admin/bookings', Auth: { Authorizer: CognitoJwt } }
+
+  AdminRefundFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/admin.refund
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref OrdersTable }
+        - DynamoDBReadPolicy: { TableName: !Ref ShopBookingsTable }
+        - DynamoDBReadPolicy: { TableName: !Ref PaymentsTable }
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:UpdateItem
+              Resource:
+                - !GetAtt OrdersTable.Arn
+                - !GetAtt PaymentsTable.Arn
+                - !GetAtt ShopBookingsTable.Arn
+                - !GetAtt InventoryTable.Arn
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Method: POST, Path: '/admin/payments/{paymentId}/refund', Auth: { Authorizer: CognitoJwt } }
+
+  # ------------------------------------------------------------------
+  # Shop booking lifecycle: accept/reject, QR pickup and return.
+  # ------------------------------------------------------------------
+  ShopBookingsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/shopBooking.mine
+      Policies: [DynamoDBReadPolicy: { TableName: !Ref ShopTable }, DynamoDBReadPolicy: { TableName: !Ref ShopBookingsTable }, DynamoDBReadPolicy: { TableName: !Ref OrdersTable }]
+      Events:
+        Api: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /shop/bookings, Auth: { Authorizer: CognitoJwt } } }
+
+  ShopBookingDecisionFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/shopBooking.decide
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
+        - DynamoDBReadPolicy: { TableName: !Ref ShopBookingsTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref ShopBookingsTable }
+        - SNSPublishMessagePolicy: { TopicName: !GetAtt BookingNotificationsTopic.TopicName }
+      Events:
+        Api: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: POST, Path: '/shop/bookings/{bookingId}/decision', Auth: { Authorizer: CognitoJwt } } }
+
+  ShopBookingQrFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/shopBooking.qr
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
+        - DynamoDBReadPolicy: { TableName: !Ref ShopBookingsTable }
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:UpdateItem]
+              Resource: [!GetAtt ShopBookingsTable.Arn, !GetAtt InventoryTable.Arn]
+        - SNSPublishMessagePolicy: { TopicName: !GetAtt BookingNotificationsTopic.TopicName }
+      Events:
+        Api: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: POST, Path: /shop/bookings/qr, Auth: { Authorizer: CognitoJwt } } }
+
+  # ------------------------------------------------------------------
+  # Customer reviews (only after a shop booking is returned).
+  # ------------------------------------------------------------------
+  CreateReviewFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/review.create
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref ShopBookingsTable }
+        - DynamoDBReadPolicy: { TableName: !Ref ShopTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref ShopTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref ReviewsTable }
+      Events:
+        Api: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: POST, Path: /reviews, Auth: { Authorizer: CognitoJwt } } }
+
+  ListShopReviewsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/review.shop
+      Policies: [DynamoDBReadPolicy: { TableName: !Ref ReviewsTable }]
+      Events:
+        Api: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: '/shops/{shopId}/reviews' } }
+
+  # ------------------------------------------------------------------
+  # Admin customer management and product moderation.
+  # ------------------------------------------------------------------
+  AdminCustomersFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/admin.customers
+      Policies: [DynamoDBReadPolicy: { TableName: !Ref UsersTable }]
+      Events:
+        Api: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /admin/customers, Auth: { Authorizer: CognitoJwt } } }
+
+  AdminSetCustomerStatusFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/admin.setCustomerStatus
+      Environment:
+        Variables: { USER_POOL_ID: !Ref UserPool }
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref UsersTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref UsersTable }
+        - Statement:
+            - Effect: Allow
+              Action: [cognito-idp:AdminDisableUser, cognito-idp:AdminEnableUser]
+              Resource: !GetAtt UserPool.Arn
+      Events:
+        Api: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: POST, Path: '/admin/customers/{userId}/status', Auth: { Authorizer: CognitoJwt } } }
+
+  AdminProductsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/admin.products
+      Policies: [DynamoDBReadPolicy: { TableName: !Ref ProductsTable }]
+      Events:
+        Api: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /admin/products, Auth: { Authorizer: CognitoJwt } } }
+
+  AdminModerateProductFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers/admin.moderateProduct
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref ProductsTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref ProductsTable }
+      Events:
+        Api: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: POST, Path: '/admin/products/{productId}/status', Auth: { Authorizer: CognitoJwt } } }
+
+  # ------------------------------------------------------------------
   # Image storage (S3). Images are public catalog photos, so only the
   # shop/ and product/ prefixes are readable by everyone. Uploads happen
   # through short-lived presigned URLs only.
   # ------------------------------------------------------------------
+  BookingNotificationsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub wintergear-${Stage}-notifications
+
   UploadsBucket:
     Type: AWS::S3::Bucket
     Properties:

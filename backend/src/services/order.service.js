@@ -1,6 +1,7 @@
 const crypto = require('node:crypto')
 const orderModel = require('../models/order.model')
 const shopBookingModel = require('../models/shopBooking.model')
+const reviewModel = require('../models/review.model')
 const reservationModel = require('../models/reservation.model')
 const { badRequest, notFound, conflict } = require('../utils/errors')
 const { cleanLines, loadLines, aggregateByStockDate } = require('./availability.service')
@@ -116,6 +117,12 @@ async function getOrder(user, orderId) {
   const order = await orderModel.findById(orderId)
   if (!order || order.customerId !== user.userId) throw notFound('Order not found')
   const bookings = await shopBookingModel.findByOrder(orderId)
+  const returned = bookings.filter((b) => b.bookingStatus === 'RETURNED')
+  if (returned.length) {
+    const reviews = await Promise.all([...new Set(returned.map((b) => b.shopId))].map((id) => reviewModel.findByShop(id)))
+    const reviewed = new Set(reviews.flat().map((r) => r.shopBookingId))
+    returned.forEach((b) => { b.reviewSubmitted = reviewed.has(b.shopBookingId) })
+  }
   bookings.sort((a, b) => a.bookingKey.localeCompare(b.bookingKey))
   return { order, bookings }
 }
@@ -139,7 +146,13 @@ async function releaseOrder(orderId, { requirePaymentPending = false, now = new 
 }
 
 async function cancelOrder(user, orderId) {
-  await getOrder(user, orderId) // 404 unless it is theirs
+  const current = await getOrder(user, orderId) // 404 unless it is theirs
+  if (current.order.paymentStatus === 'PAID') {
+    if (current.order.orderStatus !== 'CONFIRMED') throw conflict('This order cannot be cancelled in its current state')
+    if (current.bookings.some((b) => ['COLLECTED', 'RETURNED'].includes(b.bookingStatus))) throw conflict('A rental that has been collected cannot be cancelled online')
+    await orderModel.update(orderId, { orderStatus: 'CANCELLATION_REQUESTED', cancellationRequestedAt: new Date().toISOString() })
+    return getOrder(user, orderId)
+  }
   await releaseOrder(orderId, { requirePaymentPending: true })
   return getOrder(user, orderId)
 }

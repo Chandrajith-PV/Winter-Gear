@@ -16,6 +16,9 @@ const read = (k, d) => {
   try { return JSON.parse(localStorage.getItem(k)) ?? d } catch { return d }
 }
 
+// Demo-only administrator for mock mode (no AWS). Real admins are made with the Cognito ADMIN group.
+export const MOCK_ADMIN = { sub: 'mock-admin', email: 'admin@wintergear.test', password: 'Admin@123', name: 'Demo Admin', role: 'ADMIN' }
+
 const mockAuth = {
   async signUp({ email, password, name, phone }) {
     const users = read(MOCK_USERS, [])
@@ -26,7 +29,7 @@ const mockAuth = {
   },
   async confirm() {},
   async signIn({ email, password }) {
-    const u = read(MOCK_USERS, []).find((x) => x.email === email && x.password === password)
+    const u = email === MOCK_ADMIN.email && password === MOCK_ADMIN.password ? MOCK_ADMIN : read(MOCK_USERS, []).find((x) => x.email === email && x.password === password)
     if (!u) throw new Error('Incorrect email or password.')
     const { password: _pw, ...safe } = u
     localStorage.setItem(MOCK_SESSION, JSON.stringify(safe))

@@ -32,13 +32,13 @@ export const isCompleteBookingLine = (item) => Boolean(item?.productId && typeof
 
 export const BOOKING_STATUS_LABEL = {
   PENDING: 'Waiting for payment', CONFIRMED: 'Confirmed', READY: 'Ready for pickup',
-  COLLECTED: 'Collected', RETURNED: 'Returned', CANCELLED: 'Cancelled',
+  COLLECTED: 'Collected', RETURNED: 'Returned', CANCELLED: 'Cancelled', CANCELLATION_REQUESTED: 'Cancellation requested',
 }
 export const PAYMENT_STATUS_LABEL = { PENDING: 'Not paid', PAID: 'Paid', FAILED: 'Payment failed', REFUNDED: 'Refunded' }
 export const bookingStatusLabel = (status) => BOOKING_STATUS_LABEL[status] || status
 export const paymentStatusLabel = (status) => PAYMENT_STATUS_LABEL[status] || status
 
-/** An order can be cancelled only while nothing has been paid and it is still pending. */
+/** An unpaid order can be cancelled directly; paid orders use the separate cancellation-request path. */
 export const canCancelOrder = (order) => order?.orderStatus === 'PENDING' && order?.paymentStatus === 'PENDING'
 
 /** Whole seconds left on the 15 minute hold (0 once it has run out). */

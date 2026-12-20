@@ -288,3 +288,24 @@ textarea:focus-visible { outline: 2px solid var(--glacier); outline-offset: 2px;
 .status-pending { background: #fdf3e0; color: var(--saffron-dark); }
 .status-confirmed, .status-ready, .status-collected, .status-returned { background: #e3f4e8; color: #17532f; }
 .status-cancelled { background: #fdeceb; color: #7a1a15; }
+
+/* ---- Part 4 payments and admin ---- */
+.checkout-line { display: grid; gap: 2px; padding: 10px 0; border-bottom: 1px dashed var(--line); }
+.mock-gateway { border: 1.5px dashed var(--saffron); border-radius: 12px; padding: 14px; background: #fffaf0; }
+.mock-gateway h3 { margin: 0 0 4px; }
+.booking-qr { display: grid; gap: 4px; justify-items: start; margin-top: 8px; }
+.qr { border: 1px solid var(--line); border-radius: 8px; background: #fff; display: block; }
+.invoice-sheet h1 { margin: 0; }
+.invoice-meta { display: grid; text-align: right; }
+.invoice-booking { margin: 16px 0; }
+.invoice-booking h3 { margin: 0; }
+.admin-tabs { margin: 14px 0 18px; }
+.admin-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; }
+.admin-stats .panel { margin-top: 0; display: grid; gap: 4px; }
+.admin-stats strong { font-size: 1.6rem; }
+@media (max-width: 700px) { .invoice-sheet .row-between { flex-wrap: wrap; } }
+@media print {
+  .navbar, .footer, .no-print { display: none !important; }
+  .panel { box-shadow: none; border: 0; padding: 0; }
+  body { background: #fff; }
+}

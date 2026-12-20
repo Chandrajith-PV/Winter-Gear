@@ -12,7 +12,7 @@ const valid = {
   name: 'Snow Boots',
   category: 'Boots',
   description: 'Warm and waterproof',
-  images: ['https://bucket.s3.ap-south-1.amazonaws.com/product/user-1/a.jpg'],
+  images: ['https://bucket.s3.ap-southeast-2.amazonaws.com/product/user-1/a.jpg'],
   sizes: ['7', '8', '9'],
   rentalPricePerDay: 250,
   securityDeposit: 1000,
@@ -63,7 +63,7 @@ test('rejects invalid product input', async () => {
     { rentalPricePerDay: Infinity },
     { securityDeposit: -1 },
     { securityDeposit: 'a lot' },
-    { images: new Array(5).fill('https://bucket.s3.ap-south-1.amazonaws.com/product/a.jpg') },
+    { images: new Array(5).fill('https://bucket.s3.ap-southeast-2.amazonaws.com/product/a.jpg') },
     { images: ['https://evil.com/a.jpg'] },
     { images: [42] },
     { status: 'DELETED' },
@@ -80,7 +80,7 @@ test('accepts the edge values: 2-char name, 10 sizes, 4 images, 500-char descrip
     name: 'ab',
     description: 'x'.repeat(500),
     sizes: Array.from({ length: 10 }, (_, i) => String(i + 1)),
-    images: new Array(4).fill('https://bucket.s3.ap-south-1.amazonaws.com/product/a.jpg'),
+    images: new Array(4).fill('https://bucket.s3.ap-southeast-2.amazonaws.com/product/a.jpg'),
     securityDeposit: 0,
   })
   assert.strictEqual(p.sizes.length, 10)

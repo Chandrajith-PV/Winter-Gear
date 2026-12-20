@@ -53,3 +53,10 @@ tmp/
 
 backend/packaged.yaml
 template-test.json
+
+# Additional credentials and infrastructure state
+.npmrc
+*.pfx
+*.tfstate
+*.tfstate.*
+.serverless/

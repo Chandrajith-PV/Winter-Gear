@@ -42,6 +42,7 @@ export default function ShopDashboard() {
         <aside className="dash-links">
           <Link to="/shop/products" className="panel dash-link"><strong>Products</strong><span className="muted">Add and edit your rental items</span></Link>
           <Link to="/shop/stock" className="panel dash-link"><strong>Stock</strong><span className="muted">Set how many of each item you own</span></Link>
+          <Link to="/shop/bookings" className="panel dash-link"><strong>Bookings and returns</strong><span className="muted">Accept reservations, scan pickup/return QR codes and record damage</span></Link>
         </aside>
       </div>
     </div>

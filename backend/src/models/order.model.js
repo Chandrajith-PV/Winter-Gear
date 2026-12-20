@@ -1,8 +1,10 @@
 const T = require('../config/tables')
-const { getItem, queryAll, scanAll } = require('../utils/db')
+const { getItem, queryAll, scanAll, updateItem } = require('../utils/db')
 
 module.exports = {
   findById: (orderId) => getItem(T.ORDERS, { orderId }),
+  findAll: () => scanAll({ TableName: T.ORDERS }),
+  update: (orderId, fields) => updateItem(T.ORDERS, { orderId }, fields),
 
   /** A customer's orders, newest first (CustomerOrdersIndex). */
   findByCustomer: (customerId) =>

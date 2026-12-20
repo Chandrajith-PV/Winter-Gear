@@ -53,6 +53,9 @@ function moveStock(items, direction) {
   write(STOCK_KEY, inventory)
 }
 
+/** Used by mock refunds: put held stock back. */
+export const returnMockStock = (items) => moveStock(items, -1)
+
 /** Cancels unpaid orders whose 15 minute hold has passed (the real backend does this in expirePendingOrders). */
 function expireHolds() {
   const orders = read(ORDERS_KEY, {})

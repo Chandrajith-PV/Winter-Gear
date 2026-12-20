@@ -1,0 +1,7 @@
+const { wrap } = require('../middleware/wrap')
+const { requireRole } = require('../middleware/auth')
+const { ok, created } = require('../utils/response')
+const { parseBody } = require('../utils/request')
+const service = require('../services/review.service')
+exports.create = wrap(async (event) => created(await service.createReview(requireRole(event, 'CUSTOMER'), parseBody(event))))
+exports.shop = wrap(async (event) => ok(await service.listShopReviews(event.pathParameters.shopId)))

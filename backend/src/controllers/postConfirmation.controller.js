@@ -7,7 +7,7 @@ const cognito = new CognitoIdentityProviderClient({})
 exports.handler = async (event) => {
   if (event.triggerSource !== 'PostConfirmation_ConfirmSignUp') return event
   const attrs = event.request.userAttributes
-  await userService.createProfile(attrs)
+  await userService.createProfile({ ...attrs, username: event.userName })
   await cognito.send(
     new AdminAddUserToGroupCommand({ UserPoolId: event.userPoolId, Username: event.userName, GroupName: 'CUSTOMER' })
   )

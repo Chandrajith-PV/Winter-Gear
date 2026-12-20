@@ -18,7 +18,7 @@ test.beforeEach(() => {
   shopModel.update = async (id, f) => Object.assign(db.find((s) => s.shopId === id), f)
   cognitoModel.addUserToGroup = async (u, g) => { groups.push([u, g]) }
   s3Model.createUploadUrl = async (key) => `https://signed.example/${key}`
-  s3Model.publicUrl = (key) => `https://bucket.s3.ap-south-1.amazonaws.com/${key}`
+  s3Model.publicUrl = (key) => `https://bucket.s3.ap-southeast-2.amazonaws.com/${key}`
   s3Model.publicUrlPrefix = () => 'https://bucket.s3.'
 })
 
