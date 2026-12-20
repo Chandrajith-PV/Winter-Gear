@@ -1,276 +1,304 @@
-# WinterGear
+# WinterGear – AWS-Powered Winter Gear Rental Marketplace
 
-**WinterGear** is a multi-shop online rental marketplace for winter
-accessories in Kashmir, India. It connects tourists with local rental
-shops so customers can discover products, compare rental options, check
-date-based availability and manage reservations from one platform.
+WinterGear is a cloud-based winter gear rental marketplace designed to make renting winter essentials easier for tourists visiting destinations such as Kashmir.
 
-The project is built as a React frontend with an AWS serverless backend.
-It is designed to support multiple independent shops: one customer order
-can contain items from different shops, while each shop receives and
-manages its own booking.
+Instead of purchasing expensive winter equipment for a short trip, customers can discover local rental shops, browse products, check availability for their travel dates, and manage their bookings through one platform.
 
-## Project goals
+The platform also provides dedicated dashboards for rental shop owners and administrators.
 
--   Make winter accessories easier for tourists to find and rent.
--   Help customers compare products and rental prices across shops.
--   Give rental shops a digital way to list products and manage stock.
--   Support date-based reservations and reduce the risk of overlapping
-    bookings.
--   Keep customer orders separate from the individual shop bookings they
-    contain.
+## Problem Statement
 
-## Main features
+Tourists visiting cold destinations often need winter essentials such as snow boots, jackets, gloves, and other accessories. Purchasing these items for a short trip can be expensive and inconvenient.
+
+Finding reliable rental shops and checking whether the required products are available for specific dates can also be difficult.
+
+WinterGear addresses this problem by connecting tourists with local rental shops through a centralized online marketplace.
+
+## Key Features
 
 ### Customer
 
--   Register and sign in.
--   Browse winter accessories and product details.
--   Discover rental shops and their products.
--   Add products to a cart.
--   Select rental dates, sizes and quantities.
--   Check availability for the selected rental period.
--   Create an order containing bookings from one or more shops.
--   View booking history and individual order details.
--   Cancel eligible pending reservations.
+- Register and log in securely.
+- Browse available rental shops.
+- Explore winter gear products and product details.
+- Select product sizes, quantities, and rental dates.
+- Check product availability for selected dates.
+- Add products to the cart and proceed to checkout.
+- View booking and order details.
+- Access booking QR codes.
+- View or download invoices.
+- Manage bookings and submit reviews.
 
-### Shop owner
+### Shop Owner
 
--   Register and manage a shop profile.
--   Upload shop and product images.
--   Add and manage rental products.
--   Manage product stock and inventory.
--   View shop-related product and booking information supported by the
-    current implementation.
+- Register a rental shop.
+- Manage shop information.
+- Add, update, and manage rental products.
+- Manage product sizes and inventory.
+- Update stock availability for rental dates.
+- View incoming bookings.
+- Accept or reject booking requests.
+- Manage pickup and return operations.
+- Track rental inventory and damaged items.
 
-### Platform and booking workflow
+### Administrator
 
--   A customer can select products from multiple shops in one cart.
--   The system creates one customer order with separate shop bookings.
--   Inventory is checked for the selected rental dates before a
-    reservation is created.
--   Reservation logic is designed to prevent bookings from exceeding
-    available stock.
--   Mock mode is available for local development without connecting to
-    AWS.
+- View platform statistics.
+- Manage shop registrations and approvals.
+- Manage customers.
+- Moderate product listings.
+- Monitor bookings and payment records.
+- Manage administrative booking and refund operations.
 
-> **Implementation note:** The proposal also describes payment gateway
-> verification, QR-code pickup, invoices, returns, security-deposit
-> settlement, shop payouts and reviews. These are planned project
-> capabilities; do not assume they are fully implemented unless the
-> corresponding code and AWS services have been completed and tested.
+## Technology Stack
 
-## Technology stack
+| Component | Technology |
+|---|---|
+| Frontend | React.js, JavaScript, CSS |
+| Backend | Node.js |
+| API | Amazon API Gateway |
+| Serverless Compute | AWS Lambda |
+| Database | Amazon DynamoDB |
+| Authentication | Amazon Cognito |
+| File Storage | Amazon S3 |
+| Notifications | Amazon SNS |
+| Infrastructure as Code | AWS SAM |
+| Cloud Monitoring | Amazon CloudWatch |
+| Version Control | Git and GitHub |
 
-  Layer            Technologies
-  ---------------- --------------------------------------------
-  Frontend         React 19, Vite, React Router
-  Backend          Node.js, AWS Lambda
-  API              Amazon API Gateway HTTP API
-  Authentication   Amazon Cognito
-  Database         Amazon DynamoDB
-  File storage     Amazon S3
-  Infrastructure   AWS Serverless Application Model (AWS SAM)
-  AWS SDK          AWS SDK for JavaScript
+## AWS Architecture
 
-## Repository structure
+WinterGear follows a serverless architecture using AWS services.
 
-``` text
-WinterGear/
-├── frontend/                 # React + Vite application
-│   └── src/
-│       ├── app/               # App setup and routes
-│       ├── controllers/       # UI actions and feature controllers
-│       ├── models/            # Constants and business rules
-│       ├── services/          # API services
-│       │   └── mock/          # Local mock-data services
-│       ├── styles/            # Application styles
-│       └── views/             # Pages and reusable components
-├── backend/                  # AWS SAM serverless application
+### Application Flow
+
+1. Customers, shop owners, and administrators access the React web application.
+2. Amazon Cognito handles user authentication.
+3. The frontend communicates with the backend through Amazon API Gateway.
+4. AWS Lambda executes backend application logic.
+5. Amazon DynamoDB stores application data.
+6. Amazon S3 provides object storage for uploaded files and invoice documents.
+7. Amazon SNS provides the infrastructure for booking-related notifications.
+8. AWS SAM defines and deploys the serverless backend infrastructure.
+9. Amazon CloudWatch provides logs and monitoring for AWS services.
+
+### AWS Services Used
+
+**Amazon API Gateway**
+
+Receives API requests from the frontend and routes them to the appropriate backend functions.
+
+**AWS Lambda**
+
+Runs backend operations such as retrieving products, checking availability, managing inventory, and processing bookings without requiring traditional server management.
+
+**Amazon DynamoDB**
+
+Stores application records, including users, shops, products, inventory, orders, bookings, payments, and reviews.
+
+**Amazon Cognito**
+
+Handles user registration, authentication, and role-based access for customers, shop owners, and administrators.
+
+**Amazon S3**
+
+Provides object storage for application files, including product images and invoice documents.
+
+**Amazon SNS**
+
+Provides a messaging topic that supports booking-related notification workflows. Actual message delivery depends on subscription configuration.
+
+**AWS SAM**
+
+Defines the serverless infrastructure and helps build, validate, package, and deploy the backend application.
+
+## Project Structure
+
+The repository is organized into frontend and backend components.
+
+```text
+Winter-Gear/
+│
+├── frontend/
+│   ├── public/
+│   ├── src/
+│   │   ├── components/
+│   │   ├── pages/
+│   │   ├── services/
+│   │   └── config/
+│   ├── .env.example
+│   └── package.json
+│
+├── backend/
 │   ├── src/
 │   │   ├── config/
 │   │   ├── controllers/
 │   │   ├── handlers/
-│   │   ├── middleware/
 │   │   ├── models/
-│   │   └── services/
-│   ├── scripts/              # Database seed script
-│   ├── tests/                # Backend tests
-│   └── template.yaml         # AWS SAM infrastructure definition
-├── shared/                   # Shared seed data
-├── docs/                     # Setup, architecture and team workflow docs
+│   │   ├── services/
+│   │   └── utils/
+│   ├── template.yaml
+│   └── samconfig.toml.example
+│
+├── shared/
+├── .gitignore
 └── README.md
 ```
 
-## Requirements
+## Getting Started
 
-For frontend development:
+### Prerequisites
 
--   Node.js 22 or newer
--   npm
--   Git
--   A code editor such as Visual Studio Code
+Install the following tools before running the project:
 
-For backend deployment to AWS:
+- Node.js and npm
+- Git
+- AWS CLI
+- AWS SAM CLI
 
--   AWS CLI v2
--   AWS SAM CLI
--   An AWS account with permissions to create the required resources
--   Docker Desktop (optional; useful for local SAM workflows)
+An AWS account with the required permissions is needed for deployment and live AWS integration.
 
-## Run locally (mock mode)
+### 1. Clone the Repository
 
-You can run the frontend without an AWS account by using the built-in
-mock services.
-
-``` bash
+```bash
 git clone <YOUR_GITHUB_REPOSITORY_URL>
-cd Winter-Gear-main
+cd Winter-Gear
+```
 
+### 2. Set Up the Frontend
+
+Navigate to the frontend directory:
+
+```bash
 cd frontend
 npm install
+```
+
+Create a local environment file by copying the example:
+
+```bash
+copy .env.example .env.local
+```
+
+Configure the required environment variables in `.env.local`:
+
+```env
+VITE_API_URL=
+VITE_AWS_REGION=
+VITE_COGNITO_USER_POOL_ID=
+VITE_COGNITO_CLIENT_ID=
+VITE_USE_MOCK=true
+```
+
+For local mock mode, keep `VITE_USE_MOCK=true`.
+
+For live AWS integration, configure the API URL and Cognito settings supplied by your own deployment, and set `VITE_USE_MOCK=false`.
+
+Start the frontend development server:
+
+```bash
 npm run dev
 ```
 
-Open the local URL printed by Vite (normally `http://localhost:5173`).
+### 3. Set Up the Backend
 
-Mock mode is intended for local demonstration and development. It does
-not create real AWS resources or perform real payment processing.
+Open another terminal and navigate to the backend source directory:
 
-## Run the backend tests
-
-From the repository root:
-
-``` bash
-cd backend
+```bash
+cd backend/src
 npm install
-npm test
 ```
 
-Other backend commands:
+### 4. Build and Validate the AWS Backend
 
-``` bash
-npm run validate   # Validate the SAM template
-npm run build      # Build the SAM application
-npm run seed       # Insert the sample data into the configured DynamoDB tables
+Navigate back to the backend directory:
+
+```bash
+cd ..
 ```
 
-## Configure and deploy AWS backend
+Build the serverless application:
 
-1.  Install and configure AWS CLI v2.
-2.  Choose an AWS region and use the same region consistently for
-    deployment and frontend configuration. The project setup guide uses
-    `ap-south-1` (Mumbai).
-3.  From the repository root, install backend dependencies and validate
-    the template.
-4.  Build and deploy the SAM application.
-
-``` bash
-cd backend
-npm install
-sam validate --lint
+```bash
 sam build
+```
+
+Validate the SAM template:
+
+```bash
+sam validate --lint
+```
+
+### 5. Deploy to AWS
+
+Configure your own AWS CLI authentication and select your deployment region.
+
+Package and deploy the application using AWS SAM:
+
+```bash
 sam deploy --guided
 ```
 
-Follow the prompts and choose a stack name (for example,
-`wintergear-dev`) and your selected AWS region.
+Follow the prompts to configure the deployment stack, region, and required deployment options.
 
-After deployment, note the stack outputs for the API URL, Cognito User
-Pool ID and Cognito User Pool Client ID.
+After deployment, configure the frontend environment variables using the outputs generated by your own deployment.
 
-### Connect the frontend to AWS
+**Important:** Never commit real environment files, AWS credentials, access keys, private configuration, or generated deployment files to GitHub.
 
-Create a local environment file:
+## Demo Payment Mode
 
-``` bash
-cd ../frontend
-cp .env.example .env.local
+The current application uses a demo payment mode for the checkout workflow.
+
+A live payment gateway integration is not included in the current implementation. Payment-related application flows should therefore be treated as demonstration functionality rather than real payment processing.
+
+## Testing
+
+The backend includes automated tests for application functionality.
+
+Run the backend tests from the backend source directory:
+
+```bash
+cd backend/src
+npm test
 ```
 
-On Windows PowerShell:
+Build and validate the backend using AWS SAM before deployment.
 
-``` powershell
-Copy-Item .env.example .env.local
-```
+## Security
 
-Update `.env.local` with the values from your AWS SAM deployment:
+The project follows basic security practices:
 
-``` dotenv
-VITE_API_URL=
-VITE_COGNITO_USER_POOL_ID=
-VITE_COGNITO_CLIENT_ID=
-VITE_AWS_REGION=ap-south-1
-VITE_USE_MOCK=false
-```
+- Authentication through Amazon Cognito.
+- Role-based authorization for protected operations.
+- Environment variables for local configuration.
+- Password management handled by Cognito.
+- Sensitive configuration files excluded through `.gitignore`.
+- AWS resources accessed through configured permissions.
 
-Use the actual values from your deployed stack. Restart the Vite
-development server after changing environment variables.
+Do not publish AWS credentials, private keys, access tokens, account-specific configuration, or real customer information.
 
-**Security:** Never commit `.env.local`, AWS access keys, secret keys or
-other credentials to GitHub. Keep local environment files private.
+## Current Scope and Limitations
 
-## Seed sample data
+- Payment processing currently uses demo mode; no live payment gateway is integrated.
+- SNS provides notification infrastructure, but actual delivery requires configured and tested subscriptions.
+- Scheduled reminder workflows using EventBridge are not included in the current implementation.
+- Some AWS integrations and workflows may require additional configuration before use in another AWS environment.
 
-After deploying the backend and configuring AWS credentials, run the
-seed script from the `backend` directory:
+## Future Improvements
 
-``` bash
-STAGE=dev AWS_REGION=ap-south-1 npm run seed
-```
+- Integrate a real payment gateway.
+- Complete and test notification delivery.
+- Add scheduled rental reminders and reservation cleanup.
+- Improve analytics and reporting for shop owners.
+- Expand monitoring and operational logging.
+- Improve deployment automation.
 
-For Windows PowerShell:
+## AI Assistance
 
-``` powershell
-$env:STAGE="dev"
-$env:AWS_REGION="ap-south-1"
-npm run seed
-```
+ChatGPT , claude  was used for development guidance, debugging assistance, and documentation support.
 
-Make sure the stage and region match the resources created by your SAM
-deployment.
+## Project Goal
 
-## Development workflow
+WinterGear aims to simplify winter gear rentals for tourists while helping local rental shops manage their products, inventory, and bookings through a centralized cloud-based platform.
 
--   Create a separate Git branch for each feature.
--   Keep frontend UI code in `views`, feature logic in `controllers`,
-    network calls in `services`, and pure business rules in `models`.
--   Keep AWS Lambda handlers thin and place application logic in backend
-    controllers and services.
--   Add or update tests when changing backend behaviour.
--   Do not commit generated folders such as `node_modules/`, `dist/` or
-    local environment files.
-
-Example:
-
-``` bash
-git switch -c feature/your-feature
-git add .
-git commit -m "Add your feature"
-git push -u origin feature/your-feature
-```
-
-## Documentation
-
-Additional project documentation is available in the `docs/` directory:
-
--   `docs/SETUP.md` --- development environment and AWS setup.
--   `docs/ARCHITECTURE.md` --- application architecture.
--   `docs/GIT_WORKFLOW.md` --- team Git workflow.
--   `docs/HANDOFF.md` --- project handoff information.
-
-## Project status
-
-WinterGear is an academic/team project under development. Features and
-deployment readiness may vary by branch. Verify the current code, run
-the tests and confirm AWS configuration before presenting the
-application as production-ready.
-
-## Team
-
-Add your team members, roles and contact details here.
-
-## License
-
-Add the license selected by your project team. If no license has been
-selected, all rights remain with the respective copyright holders.
+**Built with React, Node.js, and AWS serverless services.**
